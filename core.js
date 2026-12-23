@@ -1,0 +1,157 @@
+/* Cálculos: datas, faturas, contas fixas e saldos. Valores sempre em centavos. */
+const pad = n => String(n).padStart(2, '0');
+const ymd = (y, m, d) => { // m de 1 a 12, pode estourar; dia limitado ao fim do mês
+  const b = new Date(Date.UTC(y, m - 1, 1)), yy = b.getUTCFullYear(), mm = b.getUTCMonth() + 1;
+  return `${yy}-${pad(mm)}-${pad(Math.min(d, new Date(Date.UTC(yy, mm, 0)).getUTCDate()))}`;
+};
+const parts = s => s.split('-').map(Number);
+const addM = (ym, n) => { const [y, m] = parts(ym); return ymd(y, m + n, 1).slice(0, 7); };
+const dayIn = (ym, d) => { const [y, m] = parts(ym); return ymd(y, m, d); };
+const diffDays = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
+const today = () => { const d = new Date(); return ymd(d.getFullYear(), d.getMonth() + 1, d.getDate()); };
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+function blank() {
+  return { v: 1, accounts: [{ id: 'din', name: 'Dinheiro' }], cards: [], cats: ['Geral', 'Lazer', 'Moto / Carro', 'Por Fora'],
+    expenses: [], incomes: [], fixed: [], people: [], paid: [], fixedPaid: {}, received: {}, snaps: {},
+    meta: 0, budget: [], notes: [], dollar: { usd: 0, rate: 0, invested: 0 } };
+}
+
+/* Vencimento da fatura em que uma compra feita na data d entra */
+function invoiceDue(card, d) {
+  if (card.openClose && card.openDue && d < card.openClose && d >= (card.openFrom || '0000')) return card.openDue;
+  let ym = d.slice(0, 7), close = dayIn(ym, card.best);
+  if (close <= d) { ym = addM(ym, 1); close = dayIn(ym, card.best); }
+  let due = dayIn(ym, card.due);
+  if (due <= close) due = dayIn(addM(ym, 1), card.due);
+  return due;
+}
+function bestCards(db, d) {
+  return db.cards.filter(c => !c.off).map(c => ({ c, due: invoiceDue(c, d), days: diffDays(d, invoiceDue(c, d)) })).sort((a, b) => b.days - a.days);
+}
+function split(total, n) {
+  const q = Math.floor(total / n), r = total - q * n;
+  return Array.from({ length: n }, (_, i) => q + (i === 0 ? r : 0));
+}
+function fixedValue(f, ym) {
+  let v = null;
+  [...f.values].sort((a, b) => a.from.localeCompare(b.from)).forEach(x => { if (x.from <= ym) v = x.v; });
+  return v;
+}
+function fixedMonths(f, until) {
+  const out = [];
+  for (let ym = f.start; ym <= until && (!f.end || ym < f.end); ym = addM(ym, 1)) out.push(ym);
+  return out;
+}
+const horizon = () => addM(today().slice(0, 7), 36);
+
+/* Todas as cobranças de cartão: compras, parcelas e contas fixas no cartão */
+function cardCharges(db) {
+  const out = [], until = horizon();
+  const byId = Object.fromEntries(db.cards.map(c => [c.id, c]));
+  db.expenses.filter(e => e.method === 'Crédito').forEach(e => {
+    const card = byId[e.cardId]; if (!card) return;
+    const first = e.invMonth ? dayIn(e.invMonth, card.due) : invoiceDue(card, e.date);
+    split(e.value, e.n || 1).forEach((v, i) => out.push({
+      key: `${e.id}:${i}`, cardId: card.id, due: i ? dayIn(addM(first.slice(0, 7), i), card.due) : first,
+      v, desc: e.desc || e.cat, cat: e.cat, personId: e.personId, part: e.n > 1 ? `${i + 1}/${e.n}` : '', exp: e.id, ts: e.ts }));
+  });
+  db.fixed.filter(f => f.mode === 'cartao' && byId[f.cardId]).forEach(f => fixedMonths(f, until).forEach(ym => {
+    const v = fixedValue(f, ym); if (v == null) return;
+    out.push({ key: `fix:${f.id}:${ym}`, cardId: f.cardId, due: invoiceDue(byId[f.cardId], dayIn(ym, f.day)), v, desc: f.name, cat: 'Fixa', part: '', ts: 0 });
+  }));
+  return out;
+}
+function paidKeys(db) {
+  const m = new Map();
+  db.paid.forEach(p => p.items.forEach(i => m.set(i.key, { ...i, cardId: p.cardId, due: p.due })));
+  return m;
+}
+/* Faturas: o que já foi pago fica congelado; o resto segue as datas atuais do cartão */
+function invoices(db) {
+  const map = new Map(), done = paidKeys(db);
+  const get = (cardId, due) => {
+    const k = cardId + '|' + due;
+    if (!map.has(k)) map.set(k, { cardId, due, items: [], open: 0, total: 0 });
+    return map.get(k);
+  };
+  done.forEach(i => { const inv = get(i.cardId, i.due); inv.items.push({ ...i, paid: true }); inv.total += i.v; });
+  cardCharges(db).forEach(c => {
+    if (done.has(c.key)) return;
+    const inv = get(c.cardId, c.due); inv.items.push(c); inv.total += c.v; inv.open += c.v;
+  });
+  return [...map.values()].sort((a, b) => a.due.localeCompare(b.due));
+}
+function payInvoice(db, inv, date, accountId, ts) {
+  const items = inv.items.filter(i => !i.paid);
+  if (!items.length) return;
+  db.paid.push({ id: uid(), cardId: inv.cardId, due: inv.due, date, accountId, ts, items: items.map(i => ({ key: i.key, v: i.v, desc: i.desc, cat: i.cat, personId: i.personId, part: i.part })) });
+}
+/* Ao abrir o app: aplica o que venceu (desconto automático) */
+function applyDue(db, now = today()) {
+  let n = 0;
+  invoices(db).forEach(inv => {
+    const card = db.cards.find(c => c.id === inv.cardId);
+    if (inv.open && card && card.auto !== false && inv.due <= now) { payInvoice(db, inv, inv.due, card.accountId, Date.parse(inv.due)); n++; }
+  });
+  db.fixed.filter(f => (f.mode === 'conta' || f.mode === 'receita') && f.auto !== false).forEach(f => fixedMonths(f, now.slice(0, 7)).forEach(ym => {
+    const k = f.id + '|' + ym, date = dayIn(ym, f.day), v = fixedValue(f, ym);
+    if (date <= now && v != null && !db.fixedPaid[k]) { db.fixedPaid[k] = { v, date, accountId: f.accountId, name: f.name, in: f.mode === 'receita', ts: Date.parse(date) }; n++; }
+  }));
+  return n;
+}
+/* Movimentos de dinheiro (pagos e previstos) */
+function events(db, now = today()) {
+  const out = [];
+  const add = (date, v, desc, accountId, type, ts, extra) => out.push({ date, v, desc, accountId, type, ts: ts || 0, ...extra });
+  db.incomes.forEach(i => add(i.date, i.value, i.desc || 'Receita', i.accountId, 'entrada', i.ts));
+  db.expenses.filter(e => e.method !== 'Crédito').forEach(e => add(e.date, -e.value, e.desc || e.cat, e.accountId, 'diario', e.ts, { personId: e.personId, key: e.id, exp: e.id }));
+  const name = id => (db.cards.find(c => c.id === id) || {}).name || 'cartão removido';
+  db.paid.forEach(p => add(p.date, -p.items.reduce((s, i) => s + i.v, 0), 'Fatura ' + name(p.cardId), p.accountId, 'saida', p.ts, { paid: true }));
+  invoices(db).filter(i => i.open).forEach(i => {
+    const card = db.cards.find(c => c.id === i.cardId);
+    add(i.due, -i.open, 'Fatura ' + name(i.cardId), card && card.accountId, 'saida', 0, { inv: i });
+  });
+  Object.values(db.fixedPaid).forEach(p => add(p.date, p.in ? p.v : -p.v, p.name, p.accountId, p.in ? 'entrada' : 'saida', p.ts, { paid: true }));
+  db.fixed.filter(f => f.mode === 'conta' || f.mode === 'receita').forEach(f => fixedMonths(f, horizon()).forEach(ym => {
+    const v = fixedValue(f, ym);
+    if (v != null && !db.fixedPaid[f.id + '|' + ym]) add(dayIn(ym, f.day), f.mode === 'receita' ? v : -v, f.name, f.accountId, f.mode === 'receita' ? 'entrada' : 'saida', 0, { fixed: f.id, ym });
+  }));
+  Object.values(db.received).forEach(r => add(r.date, r.v, 'Recebido: ' + r.name, r.accountId, 'recebido', r.ts));
+  // previsto que ainda não foi pago e já venceu: não altera o saldo de hoje
+  out.forEach(e => { e.pending = !!(e.inv || e.fixed) && e.date <= now; });
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+function lastSnap(db, date) {
+  const d = Object.keys(db.snaps).filter(x => x <= date).sort().pop();
+  return d ? { date: d, ...db.snaps[d] } : null;
+}
+const after = (e, s) => !s || e.date > s.date || (e.date === s.date && e.ts > s.ts);
+/* Saldo (total ou de uma conta) no fim do dia "date" */
+function balance(db, date, accountId, ev = events(db), now = today()) {
+  const s = lastSnap(db, date);
+  let b = s ? (accountId ? s.values[accountId] || 0 : Object.values(s.values).reduce((a, v) => a + v, 0)) : 0;
+  ev.forEach(e => {
+    if (accountId && e.accountId !== accountId) return;
+    const d = e.pending ? now : e.date;
+    if (e.pending && date <= now) return;
+    if (d <= date && after(e, s)) b += e.v;
+  });
+  return b;
+}
+/* Resumo por competência: fatura conta no mês do vencimento, mesmo se paga antes */
+function monthSummary(db, ym, unmarked = {}) {
+  let entrou = db.incomes.filter(i => i.date.slice(0, 7) === ym).reduce((s, i) => s + i.value, 0);
+  let saiu = invoices(db).filter(i => i.due.slice(0, 7) === ym).reduce((s, i) => s + i.total, 0)
+    + db.expenses.filter(e => e.method !== 'Crédito' && e.date.slice(0, 7) === ym).reduce((s, e) => s + e.value, 0);
+  Object.entries(db.fixedPaid).filter(([k]) => k.endsWith('|' + ym)).forEach(([, p]) => { if (p.in) entrou += p.v; else saiu += p.v; });
+  db.fixed.filter(f => (f.mode === 'conta' || f.mode === 'receita') && f.start <= ym && (!f.end || ym < f.end) && !db.fixedPaid[f.id + '|' + ym]).forEach(f => {
+    const v = fixedValue(f, ym) || 0; if (f.mode === 'receita') entrou += v; else saiu += v;
+  });
+  const fora = [];
+  invoices(db).filter(i => i.due.slice(0, 7) === ym).forEach(i => i.items.forEach(c => { if (c.personId || c.cat === 'Por Fora') fora.push({ key: c.key, v: c.v, desc: c.desc, personId: c.personId, part: c.part }); }));
+  db.expenses.filter(e => e.method !== 'Crédito' && e.date.slice(0, 7) === ym && (e.personId || e.cat === 'Por Fora')).forEach(e => fora.push({ key: e.id, v: e.value, desc: e.desc || e.cat, personId: e.personId, part: '' }));
+  const marcado = fora.filter(f => !unmarked[f.key]).reduce((s, f) => s + f.v, 0);
+  return { entrou, saiu, fora, marcado, sobra: entrou - saiu + marcado };
+}
+if (typeof module !== 'undefined') module.exports = { blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };

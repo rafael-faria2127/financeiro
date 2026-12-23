@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#143022">
+<title>Meu Financeiro</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{--d:#143022;--g:#317039;--c:#f8edd9;--y:#f1be49}
+*{box-sizing:border-box}
+body{margin:0;background:var(--d);color:var(--c);font:15px/1.35 system-ui,sans-serif}
+main{max-width:560px;margin:0 auto;padding:16px 14px 90px}
+h1{font-size:22px;margin:0 0 10px}h2{font-size:16px;margin:18px 0 8px}
+nav{position:fixed;bottom:0;left:0;right:0;display:grid;grid-template-columns:repeat(7,1fr);background:var(--d);border-top:2px solid var(--g);padding-bottom:env(safe-area-inset-bottom)}
+nav button{background:none;border:0;color:var(--c);font-size:11px;padding:17px 0;border-radius:0}
+nav button.on{color:var(--y);font-weight:700}
+button,input,select{font:inherit}
+button{cursor:pointer;min-height:40px;border-radius:12px;border:1px solid var(--c);background:transparent;color:var(--c);padding:6px 12px}
+.pri{background:var(--y);border-color:var(--y);color:var(--d);font-weight:700;width:100%;min-height:48px;margin-top:10px}
+.add{width:100%;border:2px dashed var(--c);margin-top:8px}
+input,select{width:100%;min-height:42px;border-radius:10px;border:1px solid var(--c);background:var(--d);color:var(--c);padding:6px 10px;color-scheme:dark;accent-color:var(--y)}
+input[type=checkbox]{width:22px;min-height:22px;flex:none}
+label{display:block;margin:10px 0 3px}
+.box{background:var(--g);border-radius:14px;padding:10px 14px;margin-bottom:8px}
+.hero{background:var(--c);color:var(--d);border-radius:14px;padding:12px 14px;margin-bottom:8px}
+.hero b.big{font-size:30px;display:block}
+.hero input{background:#fff;color:var(--d);color-scheme:light;border-color:var(--g)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:5px 0}
+.row>span:first-child{flex:1;min-width:0;overflow-wrap:anywhere}
+.acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips button{border-radius:20px;background:var(--g);border-color:var(--g)}
+.chips button.on{background:var(--y);border-color:var(--y);color:var(--d);font-weight:700}
+.box .chips button{border-color:var(--c)}
+.ic{width:38px;height:38px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;font-weight:700;flex:none}
+.small{font-size:13px;opacity:.95}
+.nav{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:12px}
+td,th{text-align:right;padding:5px 4px;white-space:nowrap}td:first-child,th:first-child{text-align:left}
+dialog{background:var(--g);color:var(--c);border:2px solid var(--y);border-radius:16px;width:min(94vw,440px);max-height:90vh;padding:16px}
+dialog::backdrop{background:rgba(0,0,0,.65)}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<nav id="nav"></nav>
+<dialog id="dlg"></dialog>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
