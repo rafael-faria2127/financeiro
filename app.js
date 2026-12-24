@@ -12,8 +12,8 @@ const br = d => d.split('-').reverse().join('/');
 const dm = d => br(d).slice(0, 5);
 const MES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
 const mesNome = ym => MES[+ym.slice(5) - 1] + ' ' + ym.slice(0, 4);
-const COLORS = { Amarelo: ['#f1be49', '#143022'], Creme: ['#f8edd9', '#143022'], Escuro: ['#143022', '#f8edd9'], Verde: ['#317039', '#f8edd9'] };
-const icon = c => `<span class="ic" style="background:${(COLORS[c.color] || COLORS.Escuro)[0]};color:${(COLORS[c.color] || COLORS.Escuro)[1]};border:1px solid #f8edd9">${esc(c.ic || c.name.slice(0, 2).toUpperCase())}</span>`;
+const COLORS = { Amarelo: ['#9fe870', '#0b2b16', 'Lima'], Creme: ['#e3f6d8', '#0b2b16', 'Menta'], Escuro: ['#0b2b16', '#ffffff', 'Escuro'], Verde: ['#0f6b35', '#ffffff', 'Verde'] };
+const icon = c => `<span class="ic" style="background:${(COLORS[c.color] || COLORS.Escuro)[0]};color:${(COLORS[c.color] || COLORS.Escuro)[1]}">${esc(c.ic || c.name.slice(0, 2).toUpperCase())}</span>`;
 const by = (list, id) => list.find(x => x.id === id);
 const nameOf = (list, id) => (by(list, id) || {}).name || '—';
 const opts = list => list.filter(x => !x.off).map(x => [x.id, x.name]);
@@ -75,7 +75,7 @@ function vLancar() {
     if (!ranked.length) h += box('Cadastre um cartão na aba Cartões, ou importe seus dados em Mais.');
     else {
       const best = ranked[0];
-      h += `<div class="hero" style="margin-top:10px;border:3px solid var(--y)"><div class="row">${icon(best.c)}<span><b>Melhor cartão: ${esc(best.c.name)}</b><br>1ª fatura ${br(best.due)}, daqui a ${best.days} dias</span></div></div>
+      h += `<div class="best"><div class="row">${icon(best.c)}<span><b>Melhor cartão: ${esc(best.c.name)}</b><br>1ª fatura ${br(best.due)}, daqui a ${best.days} dias</span></div></div>
       <label>Cartão usado</label>${chips(ranked.map(r => [r.c.id, `${r.c.name} · ${r.days}d`]), exp.cardId, v => exp.cardId = v)}
       <label for="np">Parcelas (1 = à vista)</label><input id="np" type="number" min="1" max="48" value="${exp.n}" data-m="exp.n" data-r>`;
       const total = cents(exp.value), n = Math.max(1, Math.min(48, +exp.n || 1));
@@ -129,7 +129,7 @@ function editCard(c) {
   const n = c || { name: '', ic: '', color: 'Amarelo', due: 10, best: 3, accountId: (db.accounts[0] || {}).id, auto: true, openClose: '', openDue: '' };
   form(c ? 'Editar cartão' : 'Novo cartão', [
     { k: 'name', label: 'Nome', value: n.name }, { k: 'ic', label: 'Ícone (até 2 letras)', value: n.ic },
-    { k: 'color', label: 'Cor do ícone', type: 'select', value: n.color, options: Object.keys(COLORS).map(x => [x, x]) },
+    { k: 'color', label: 'Cor do ícone', type: 'select', value: n.color, options: Object.keys(COLORS).map(x => [x, COLORS[x][2]]) },
     { k: 'due', label: 'Dia do vencimento', type: 'number', value: n.due }, { k: 'best', label: 'Melhor dia de compra', type: 'number', value: n.best },
     { k: 'accountId', label: 'Fatura sai da conta', type: 'select', value: n.accountId, options: opts(db.accounts) },
     { k: 'auto', label: 'Descontar a fatura sozinho no vencimento', type: 'checkbox', value: n.auto !== false },
@@ -171,7 +171,7 @@ function vCartoes() {
   let h = '<h1>Meus cartões</h1>';
   h += db.cards.filter(c => !c.off).map(c => {
     const next = all.find(i => i.cardId === c.id && i.open);
-    return box(`<div class="row">${icon(c)}<span><b>${esc(c.name)}</b><br><span class="small">Vence dia ${c.due} · melhor dia ${c.best}<br>${next ? 'Próxima: ' + br(next.due) + ' · ' + brl(next.open) : 'Sem fatura em aberto'}</span></span>${btn('Editar', () => editCard(c))}</div>`);
+    return box(`<div class="row">${icon(c)}<span><b>${esc(c.name)}</b><br><span class="small">Vence ${c.due} · compra ${c.best}<br>${next ? dm(next.due) + ' · ' + brl(next.open) : 'Sem fatura'}</span></span>${btn('Editar', () => editCard(c))}</div>`);
   }).join('') + btn('+ Novo cartão', () => editCard(), 'add');
   const open = all.filter(i => i.open).slice(0, 12);
   if (open.length) h += '<h2>Faturas em aberto</h2>' + open.map(invoiceBox).join('');
@@ -382,16 +382,18 @@ function valid(o) {
 }
 
 /* ---------- base ---------- */
+const ICONS = { lancar: 'M12 5v14M5 12h14', cartoes: 'M3 6h18v12H3zM3 10h18', receitas: 'M12 3v12M7 10l5 5 5-5M4 20h16',
+  saldo: 'M4 7h15v12H4zM4 7l11-3v3M15 13h1', fixas: 'M5 5h14v15H5zM5 10h14M8 3v4M16 3v4', resumo: 'M5 20v-7M12 20V4M19 20v-11', mais: 'M5 12h.01M12 12h.01M19 12h.01' };
 const TABS = [['lancar', 'Lançar', vLancar], ['cartoes', 'Cartões', vCartoes], ['receitas', 'Receitas', vReceitas], ['saldo', 'Saldo', vSaldo], ['fixas', 'Fixas', vFixas], ['resumo', 'Resumo', vResumo], ['mais', 'Mais', vMais]];
 function render() {
   acts = [];
   $('#app').innerHTML = TABS.find(t => t[0] === tab)[2]();
-  $('#nav').innerHTML = TABS.map(([id, t]) => btn(t, () => { tab = id; sub = ''; render(); scrollTo(0, 0); }, id === tab ? 'on' : '')).join('');
+  $('#nav').innerHTML = TABS.map(([id, t]) => btn(`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[id]}"/></svg>${t}`, () => { tab = id; sub = ''; render(); scrollTo(0, 0); }, id === tab ? 'on' : '')).join('');
 }
 function toast(t) {
   const d = document.createElement('div');
   d.textContent = t; d.setAttribute('role', 'status');
-  d.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:80px;background:#f8edd9;color:#143022;padding:10px 18px;border-radius:20px;font-weight:700';
+  d.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:88px;background:#0b2b16;color:#9fe870;padding:12px 20px;border-radius:24px;font-weight:700;z-index:3;white-space:nowrap';
   document.body.appendChild(d); setTimeout(() => d.remove(), 1800);
 }
 const models = { 'exp.value': v => exp.value = v, 'exp.date': v => exp.date = v, 'exp.desc': v => exp.desc = v, 'exp.n': v => exp.n = v, 'inc.value': v => inc.value = v, 'inc.date': v => inc.date = v, 'inc.desc': v => inc.desc = v, snapDate: v => snapDate = v || today() };
