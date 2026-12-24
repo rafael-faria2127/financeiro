@@ -87,6 +87,14 @@ function payInvoice(db, inv, date, accountId, ts) {
   if (!items.length) return;
   db.paid.push({ id: uid(), cardId: inv.cardId, due: inv.due, date, accountId, ts, items: items.map(i => ({ key: i.key, v: i.v, desc: i.desc, cat: i.cat, personId: i.personId, part: i.part })) });
 }
+/* Junta um arquivo de histórico sem apagar nem repetir nada */
+function merge(db, o) {
+  ['accounts', 'cards', 'people', 'fixed', 'expenses', 'incomes', 'paid'].forEach(k => {
+    const have = new Set(db[k].map(x => x.id));
+    db[k].push(...(o[k] || []).filter(x => !have.has(x.id)));
+  });
+  ['received', 'fixedPaid', 'snaps'].forEach(k => { db[k] = { ...(o[k] || {}), ...db[k] }; });
+}
 /* Ao abrir o app: aplica o que venceu (desconto automático) */
 function applyDue(db, now = today()) {
   let n = 0;
@@ -154,4 +162,4 @@ function monthSummary(db, ym, unmarked = {}) {
   const marcado = fora.filter(f => !unmarked[f.key]).reduce((s, f) => s + f.v, 0);
   return { entrou, saiu, fora, marcado, sobra: entrou - saiu + marcado };
 }
-if (typeof module !== 'undefined') module.exports = { blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
+if (typeof module !== 'undefined') module.exports = { merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };

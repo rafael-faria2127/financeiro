@@ -376,7 +376,7 @@ function exportFile() {
 function valid(o) {
   const b = blank();
   const safeId = x => x && typeof x.id === 'string' && /^[\w-]+$/.test(x.id);
-  return o && o.v === 1 && Object.keys(b).every(k => !(k in o) || (Array.isArray(b[k]) === Array.isArray(o[k]) && typeof b[k] === typeof o[k]))
+  return o && (o.v === 1 || (o.v === 2 && o.merge === true)) && Object.keys(b).every(k => !(k in o) || (Array.isArray(b[k]) === Array.isArray(o[k]) && typeof b[k] === typeof o[k]))
     && ['accounts', 'cards', 'expenses', 'incomes', 'fixed', 'people'].every(k => (o[k] || []).every(safeId))
     && (o.expenses || []).every(e => Number.isFinite(e.value) && Number.isInteger(e.n || 1)) && (o.cards || []).every(c => Number.isInteger(c.due) && Number.isInteger(c.best));
 }
@@ -404,8 +404,14 @@ document.addEventListener('change', e => {
   else if (t.id === 'imp' && t.files[0]) t.files[0].text().then(txt => {
     let o; try { o = JSON.parse(txt); } catch (x) { o = null; }
     if (!valid(o)) return alert('Este arquivo não é um backup válido.');
-    if (!confirm('Substituir tudo que está neste aparelho por este arquivo?')) return;
-    db = Object.assign(blank(), o); applyDue(db); commit(); toast('Dados importados');
+    if (o.merge) {
+      if (!confirm('Juntar este arquivo ao que já está no app? Nada será apagado.')) return;
+      merge(db, o);
+    } else {
+      if (!confirm('Substituir tudo que está neste aparelho por este arquivo?')) return;
+      db = Object.assign(blank(), o);
+    }
+    applyDue(db); commit(); toast('Dados importados');
   });
   else if (t.dataset.r !== undefined || t.dataset.m === 'exp.value') render();
 });
