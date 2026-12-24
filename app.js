@@ -364,7 +364,7 @@ function vMais() {
     db.cats[db.cats.indexOf(c)] = o.name; db.expenses.forEach(e => { if (e.cat === c) e.cat = o.name; });
   }, () => { if (db.cats.length < 3 || !sure('Remover a categoria?')) return false; db.cats = db.cats.filter(x => x !== c); }), 'add')).join('') +
     btn('+ Categoria', () => form('Nova categoria', [{ k: 'name', label: 'Nome' }], o => { if (!need(o.name && !db.cats.includes(o.name), 'Nome vazio ou repetido.')) return false; db.cats.push(o.name); }), 'add'));
-  h += '<h2>Backup, PC e celular</h2>' + box('<div class="small">O arquivo de backup leva tudo para outro aparelho. Importar substitui o que está neste.</div>' + btn('Exportar backup', exportFile, 'pri') + '<label for="imp">Importar backup ou dados iniciais</label><input type="file" id="imp" accept=".json,application/json">');
+  h += '<h2>Backup, PC e celular</h2>' + box('<div class="small">O arquivo de backup leva tudo para outro aparelho. Importar substitui o que está neste.</div>' + btn('Exportar backup', exportFile, 'pri') + '<label for="imp">Importar backup ou dados iniciais</label><input type="file" id="imp">');
   return h;
 }
 function exportFile() {
