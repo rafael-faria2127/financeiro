@@ -222,7 +222,7 @@ function vLancar() {
     <label for="dt">Dia</label><input id="dt" type="date" value="${exp.date}" data-m="exp.date" data-r></div>
     <label for="ds">Descrição</label><input id="ds" value="${esc(exp.desc)}" data-m="exp.desc">
     <label>Categoria</label>${chips(db.cats.map(c => [c, c]), exp.cat, v => exp.cat = v)}`;
-  if (exp.cat === 'Por Fora') h += `<label>Quem vai te pagar?</label>${chips(opts(db.people), exp.personId, v => exp.personId = v)}${btn('+ Nova pessoa', () => editPerson(), 'add')}`;
+  if (exp.cat === 'Por Fora') h += `<label>Quem vai te pagar?</label>${chips(opts(db.people), exp.personId, v => exp.personId = v)}<div class="small">Dividiu em dois cartões? Lance um de cada vez com a mesma descrição: a dívida aparece junta.</div>${btn('+ Nova pessoa', () => editPerson(), 'add')}`;
   h += `<label>Forma de pagamento</label>${chips(['Crédito', 'Débito', 'Pix', 'Dinheiro'].map(x => [x, x]), exp.method, v => exp.method = v)}`;
   if (exp.method === 'Crédito') {
     if (!ranked.length) h += box('Cadastre um cartão na aba Cartões, ou importe seus dados em Mais.');
@@ -584,9 +584,10 @@ function editPerson(p) {
 /* por fora: a pessoa pode pagar em partes; cada pagamento é uma entrada separada */
 const gotKeys = k => Object.keys(db.received).filter(x => x === k || x.startsWith(k + '#'));
 const got = k => gotKeys(k).reduce((s, x) => s + db.received[x].v, 0);
-function receive(items, name) {
+function receive(items, name, sugerido) {
   const pend = items.reduce((s, o) => s + o.v - got(o.key), 0);
-  form('Recebimento de ' + name, [{ k: 'v', label: `Quanto a pessoa pagou (falta ${brlRaw(pend)})`, type: 'money', value: pend }, { k: 'date', label: 'Recebido em', type: 'date', value: today() }, { k: 'accountId', label: 'Entrou na conta', type: 'select', options: opts(db.accounts) }], r => {
+  const din = db.accounts.find(a => !a.off && (a.id === 'din' || /dinheiro/i.test(a.name)));
+  form('Recebimento de ' + name, [{ k: 'v', label: `Quanto a pessoa pagou (falta ${brlRaw(pend)})`, type: 'money', value: sugerido || pend }, { k: 'date', label: 'Recebido em', type: 'date', value: today() }, { k: 'accountId', label: 'Entrou na conta', type: 'select', value: din && din.id, options: opts(db.accounts) }], r => {
     if (!need(r.v > 0 && r.v <= pend, 'Digite um valor até ' + brlRaw(pend) + '.') || !need(r.date, 'Escolha a data.')) return false;
     let rest = r.v;
     items.forEach(o => {
@@ -603,13 +604,23 @@ function vFora() {
   owed.splice(0, owed.length, ...netRefunds(owed).filter(o => o.v > 0 || got(o.key) > 0));
   owed.sort((a, b) => a.date.localeCompare(b.date));
   const limit = dayIn(month, 31);
-  let h = '<h1>Por Fora</h1>' + monthNav() + '<div class="small">Mostra o que está pendente até o fim do mês escolhido.</div>';
-  const people = [...db.people, ...(owed.some(o => !o.personId && !db.received[o.key]) ? [{ id: '', name: 'A definir' }] : [])];
+  const aberto = o => o.v - got(o.key), soma = l => l.reduce((s, o) => s + Math.max(0, aberto(o)), 0);
+  let h = '<h1>Por Fora</h1>' + box(row('<b>Falta te pagarem, no total</b>', `<b class="big-lim">${brl(soma(owed))}</b>`) + '<div class="small">Inclui as parcelas dos próximos meses.</div>') + monthNav() + '<div class="small">A lista mostra o que está pendente até o fim do mês escolhido.</div>';
+  const people = [...db.people, ...(owed.some(o => !o.personId && aberto(o) > 0) ? [{ id: '', name: 'A definir' }] : [])];
   h += people.map(p => {
     const open = o => o.v - got(o.key);
     const list = owed.filter(o => (o.personId || '') === p.id && o.date <= limit && (open(o) > 0 || o.date.slice(0, 7) === month));
     const due = list.filter(o => open(o) > 0), pend = due.reduce((s, o) => s + open(o), 0);
-    return box(row(`<b>${esc(p.name)}</b>`, `<b>${brl(pend)}</b>`) + (pend ? btn('Recebi um pagamento', () => receive(due, p.name), 'pri') : '') + list.map(o => `<div class="row"><span>${dm(o.date)} ${esc(o.desc)} ${o.part}<br><span class="small">${brl(o.v)}${got(o.key) && open(o) > 0 ? ' · pagou ' + brl(got(o.key)) + ', falta ' + brl(open(o)) : ''}</span></span>${open(o) <= 0
+    const todos = owed.filter(o => (o.personId || '') === p.id), falta = soma(todos), pagou = todos.reduce((s, o) => s + got(o.key), 0);
+    // cada compra, juntando os cartões em que foi dividida (mesma descrição)
+    const compras = [...todos.reduce((m, o) => { const k = o.desc.trim().toLowerCase(); const g = m.get(k) || { desc: o.desc, itens: [] }; g.itens.push(o); return m.set(k, g); }, new Map()).values()].filter(g => soma(g.itens) > 0);
+    const resumo = compras.map(g => {
+      const total = g.itens.reduce((s, o) => s + o.v, 0), pg = g.itens.reduce((s, o) => s + got(o.key), 0), prox = g.itens.filter(o => aberto(o) > 0).length;
+      return `<div class="compra">${row(`<b>${esc(g.desc)}</b>`, `falta <b>${brl(total - pg)}</b>`)}${bar(pg, total, `Pagou ${brl(pg)} de ${brl(total)} · ${prox} ${prox > 1 ? 'parcelas' : 'parcela'} em aberto`, true)}</div>`;
+    }).join('');
+    const cabeca = row(`<b>${esc(p.name)}</b>`, `falta <b class="big-lim">${brl(falta)}</b>`) + `<div class="small">Já pagou ${brl(pagou)} · até ${mesNome(month)}: ${brl(pend)}</div>`
+      + (falta ? btn('Recebi um pagamento', () => receive(todos.filter(o => aberto(o) > 0), p.name, pend || soma(todos.filter(o => o.date.slice(0, 7) === (todos.find(x => aberto(x) > 0) || o).date.slice(0, 7)))), 'pri') : '') + resumo;
+    return box(cabeca + (list.length ? '<h3>Parcelas até este mês</h3>' : '') + list.map(o => `<div class="row"><span>${dm(o.date)} ${esc(o.desc)} ${o.part}<br><span class="small">${brl(o.v)}${got(o.key) && open(o) > 0 ? ' · pagou ' + brl(got(o.key)) + ', falta ' + brl(open(o)) : ''}</span></span>${open(o) <= 0
       ? btn('Recebido ✓', () => { if (sure('Voltar para pendente?')) { gotKeys(o.key).forEach(k => delete db.received[k]); commit(); } })
       : btn('Recebi', () => receive([o], p.name))}${db.expenses.some(e => o.key === e.id || o.key.startsWith(e.id + ':')) ? btn('Editar', () => editExpense(db.expenses.find(e => o.key === e.id || o.key.startsWith(e.id + ':')))) : ''}</div>`).join('') +
       (p.id ? `<div class="acts">${btn('+ Lançar', () => { exp = newExp(); exp.cat = 'Por Fora'; exp.personId = p.id; tab = 'lancar'; render(); })}${btn('Editar nome', () => editPerson(p))}${btn('Remover', () => { editPerson(p); $('#rm').click(); })}</div>` : ''));
