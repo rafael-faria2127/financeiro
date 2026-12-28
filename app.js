@@ -327,14 +327,51 @@ function vCartoes() {
     const tot = comLim.reduce((s, c) => s + c.limit, 0), us = comLim.reduce((s, c) => s + limitUsed(db, c.id, today(), all), 0);
     h += box(`<div class="row"><span><b>Limite disponível</b><br><span class="small">${comLim.length} ${comLim.length > 1 ? 'cartões' : 'cartão'} com limite</span></span><b class="big-lim ${tot - us < 0 ? 'neg' : 'pos'}">${brl(tot - us)}</b></div>${bar(us, tot, 'Usado ' + brl(us) + ' de ' + brl(tot))}`);
   }
+  h += btn('Ver todas as faturas do mês', () => verFaturas(''), 'pri');
   h += db.cards.filter(c => !c.off).map(c => {
     const next = all.find(i => i.cardId === c.id && i.open);
     const used = limitUsed(db, c.id, today(), all), livre = c.limit - used;
-    return box(`<div class="row">${icon(c)}<span><b>${esc(c.name)}</b><br><span class="small">Vence ${c.due} · compra ${c.best}<br>${next ? dm(next.due) + ' · ' + brl(next.open) : 'Sem fatura'}</span></span>${btn('Editar', () => editCard(c))}</div>${c.limit ? `<div class="row"><span>${livre < 0 ? 'Limite estourado em' : 'Limite disponível'}</span><b class="big-lim ${livre < 0 ? 'neg' : 'pos'}">${brl(Math.abs(livre))}</b></div>${bar(used, c.limit, 'Usado ' + brl(used) + ' de ' + brl(c.limit))}` : `<div class="small">Sem limite cadastrado${used ? ' · em aberto ' + brl(used) : ''}</div>`}${btn(c.limit ? 'Mudar limite' : 'Colocar limite', () => editLimit(c), 'add')}`);
+    return box(`<div class="row">${icon(c)}<span><b>${esc(c.name)}</b><br><span class="small">Vence ${c.due} · compra ${c.best}<br>${next ? dm(next.due) + ' · ' + brl(next.open) : 'Sem fatura'}</span></span>${btn('Editar', () => editCard(c))}</div>${c.limit ? `<div class="row"><span>${livre < 0 ? 'Limite estourado em' : 'Limite disponível'}</span><b class="big-lim ${livre < 0 ? 'neg' : 'pos'}">${brl(Math.abs(livre))}</b></div>${bar(used, c.limit, 'Usado ' + brl(used) + ' de ' + brl(c.limit))}` : `<div class="small">Sem limite cadastrado${used ? ' · em aberto ' + brl(used) : ''}</div>`}${btn('Ver faturas de cada mês', () => verFaturas(c.id), 'add')}${btn(c.limit ? 'Mudar limite' : 'Colocar limite', () => editLimit(c), 'add')}`);
   }).join('') + btn('+ Novo cartão', () => editCard(), 'add');
   const open = all.filter(i => i.open).slice(0, 12);
   if (open.length) h += '<h2>Faturas em aberto</h2>' + open.map(invoiceBox).join('');
   return h;
+}
+
+/* ---------- Faturas por cartão e por mês ---------- */
+let fcard = '', fmonth = '';
+function verFaturas(id) {
+  const all = invoices(db).filter(i => !id || i.cardId === id), aberta = all.find(i => i.open);
+  fcard = id; fmonth = (aberta || all[all.length - 1] || { due: today() }).due.slice(0, 7); go('fatura');
+}
+const soma = (items, nome) => Object.entries(items.reduce((o, c) => { const k = nome(c); o[k] = (o[k] || 0) + c.v; return o; }, {})).sort((a, b) => b[1] - a[1]);
+const partes = (lista, total) => lista.map(([t, v]) => `${row(esc(t), '<b>' + brl(v) + '</b>')}${bar(v, total, Math.round(v / total * 100) + '% da fatura', true).replace(/ · \d+%<\/div>$/, '</div>')}`).join('');
+function vFatura() {
+  const all = invoices(db), ids = new Set(all.map(i => i.cardId));
+  const cards = db.cards.filter(c => !c.off || ids.has(c.id));
+  if (fcard && !by(db.cards, fcard)) fcard = '';
+  if (!fmonth) fmonth = today().slice(0, 7);
+  const meus = all.filter(i => !fcard || i.cardId === fcard), doMes = meus.filter(i => i.due.slice(0, 7) === fmonth);
+  const items = doMes.flatMap(i => i.items.map(c => ({ ...c, cardId: i.cardId })));
+  const total = doMes.reduce((s, i) => s + i.total, 0), aberto = doMes.reduce((s, i) => s + i.open, 0);
+  let h = '<h1>Faturas</h1>' + chips([['', 'Todos'], ...cards.map(c => [c.id, c.name])], fcard, v => fcard = v);
+  h += `<div class="nav-mes">${btn('‹', () => { fmonth = addM(fmonth, -1); render(); }, 'round')}<b>${mesNome(fmonth)}</b>${btn('›', () => { fmonth = addM(fmonth, 1); render(); }, 'round')}</div>`;
+  h += box(`<div class="row"><span><b>${fcard ? 'Fatura de ' + esc(nameOf(db.cards, fcard)) : 'Todas as faturas'}</b><br><span class="small">${!items.length ? 'Sem compras' : aberto ? 'Em aberto ' + brl(aberto) : 'Paga'}</span></span><b class="big-lim">${brl(total)}</b></div>`);
+  if (items.length && total > 0) {
+    if (!fcard) h += box(head('Quanto é de cada cartão') + partes(soma(items, c => nameOf(db.cards, c.cardId)), total));
+    h += box(head('Por categoria') + partes(soma(items, c => c.cat || 'Geral'), total));
+    h += box(head('Por tipo') + partes(soma(items, c => c.key.startsWith('fix:') ? 'Conta fixa' : c.part ? 'Parcelado' : 'À vista'), total));
+    if (items.some(c => c.personId)) h += box(head('De quem é') + partes(soma(items, c => c.personId ? nameOf(db.people, c.personId) : 'Meu'), total));
+  }
+  if (fcard) h += doMes.map(invoiceBox).join('');
+  if (items.length) h += '<h2>Compras da fatura</h2>' + [...items].sort((a, b) => b.v - a.v).map(c => {
+    const e = db.expenses.find(x => c.key.startsWith(x.id + ':'));
+    const t = `<span class="row"><span style="text-align:left">${esc(c.desc)} ${c.part || ''}<br><span class="small">${esc([!fcard && nameOf(db.cards, c.cardId), c.cat, c.personId && nameOf(db.people, c.personId)].filter(Boolean).join(' · '))}</span></span><b>${brl(c.v)}</b></span>`;
+    return e ? btn(t, () => editExpense(e), 'add') : box(t);
+  }).join('');
+  const porMes = soma(meus.flatMap(i => i.items.map(c => ({ ...c, m: i.due.slice(0, 7) }))), c => c.m).sort((a, b) => a[0].localeCompare(b[0]));
+  if (porMes.length) h += '<h2>Mês a mês (toque para abrir)</h2>' + porMes.map(([m, v]) => btn(`<span class="row"><span>${mesNome(m)}</span><b>${brl(v)}</b></span>`, () => { fmonth = m; render(); scrollTo(0, 0); }, m === fmonth ? 'add on-mes' : 'add')).join('');
+  return h + btn('Voltar aos cartões', () => go('cartoes'), 'add');
 }
 
 /* ---------- Receitas ---------- */
@@ -767,7 +804,7 @@ const ICONS = { cadeado: 'M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3', olho: 'M2 12s4-
   calendario: 'M5 5h14v15H5zM5 10h14M9 14h.01M15 14h.01', planejar: 'M12 3a9 9 0 1 0 9 9M12 7a5 5 0 1 0 5 5M12 12l7-7', fora: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6M3 20c0-4 3-6 6-6s6 2 6 6M17 8v6M14 11h6',
   fluxo: 'M4 5h16v14H4zM4 10h16M10 5v14', ano: 'M4 19l5-6 4 3 7-9', aprender: 'M12 6c-3-2-6-2-8-1v13c2-1 5-1 8 1 3-2 6-2 8-1V5c-2-1-5-1-8 1zM12 6v13', ajustes: 'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4' };
 const svg = id => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[id]}"/></svg>`;
-const PAGES = [['inicio', 'Início', vInicio], ['extrato', 'Extrato', vExtrato], ['lancar', 'Despesa', vLancar], ['receitas', 'Receita', vReceitas], ['cartoes', 'Cartões', vCartoes], ['saldo', 'Saldo', vSaldo], ['fixas', 'Fixas', vFixas],
+const PAGES = [['inicio', 'Início', vInicio], ['extrato', 'Extrato', vExtrato], ['lancar', 'Despesa', vLancar], ['receitas', 'Receita', vReceitas], ['cartoes', 'Cartões', vCartoes], ['fatura', 'Faturas', vFatura], ['saldo', 'Saldo', vSaldo], ['fixas', 'Fixas', vFixas],
   ['calendario', 'Calendário', vCalendario], ['planejar', 'Planejar', vPlanejar], ['resumo', 'Resumo', vResumo], ['fora', 'Por Fora', vFora], ['fluxo', 'Fluxo diário', vFluxo], ['ano', 'Ano', vAno], ['aprender', 'Aprender', vAprender], ['ajustes', 'Ajustes', vAjustes], ['menu', 'Menu', vMenu]];
 const PHONE = ['inicio', 'extrato', 'lancar', 'cartoes', 'menu'];
 function render() {
