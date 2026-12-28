@@ -13,12 +13,16 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 
 function blank() {
   return { v: 1, accounts: [{ id: 'din', name: 'Dinheiro' }], cards: [], cats: ['Geral', 'Lazer', 'Moto / Carro', 'Por Fora'],
-    expenses: [], incomes: [], fixed: [], people: [], paid: [], fixedPaid: {}, received: {}, snaps: {},
+    expenses: [], incomes: [], fixed: [], people: [], paid: [], fixedPaid: {}, received: {}, moved: {}, snaps: {},
     meta: 0, budget: [], notes: [], limits: {}, goals: [], debts: [], transfers: [], prefs: {}, dollar: { usd: 0, rate: 0, invested: 0 } };
 }
 
 /* Vencimento da fatura em que uma compra feita na data d entra */
 function invoiceDue(card, d) {
+  const due = dueNormal(card, d);
+  return card.first && due.slice(0, 7) < card.first ? dayIn(card.first, card.due) : due; // cartão que só começa a cobrar em certo mês
+}
+function dueNormal(card, d) {
   if (card.openClose && card.openDue && d < card.openClose && d >= (card.openFrom || '0000')) return card.openDue;
   let ym = d.slice(0, 7), close = dayIn(ym, card.best);
   if (close <= d) { ym = addM(ym, 1); close = dayIn(ym, card.best); }
@@ -51,14 +55,19 @@ function cardCharges(db) {
   const byId = Object.fromEntries(db.cards.map(c => [c.id, c]));
   db.expenses.filter(e => e.method === 'Crédito').forEach(e => {
     const card = byId[e.cardId]; if (!card) return;
-    const first = e.invMonth ? dayIn(e.invMonth, card.due) : invoiceDue(card, e.date);
+    let first = e.invMonth ? dayIn(e.invMonth, card.due) : invoiceDue(card, e.date);
+    const pulo = (db.moved || {})[e.id]; // jogada para frente
+    if (pulo) first = dayIn(addM(first.slice(0, 7), pulo), card.due);
     split(e.value, e.n || 1).forEach((v, i) => out.push({
       key: `${e.id}:${i}`, cardId: card.id, due: i ? dayIn(addM(first.slice(0, 7), i), card.due) : first,
       v, desc: e.desc || e.cat, cat: e.cat, personId: e.personId, part: e.n > 1 ? `${i + 1}/${e.n}` : '', exp: e.id, ts: e.ts }));
   });
   db.fixed.filter(f => f.mode === 'cartao' && byId[f.cardId]).forEach(f => fixedMonths(f, until).forEach(ym => {
     const v = fixedValue(f, ym); if (v == null) return;
-    out.push({ key: `fix:${f.id}:${ym}`, cardId: f.cardId, due: invoiceDue(byId[f.cardId], dayIn(ym, f.day)), v, desc: f.name, cat: 'Fixa', part: '', ts: 0 });
+    const key = `fix:${f.id}:${ym}`, card = byId[f.cardId], pulo = (db.moved || {})[key];
+    let due = invoiceDue(card, dayIn(ym, f.day));
+    if (pulo) due = dayIn(addM(due.slice(0, 7), pulo), card.due);
+    out.push({ key, cardId: f.cardId, due, v, desc: f.name, cat: 'Fixa', part: '', ts: 0 });
   }));
   return out;
 }
@@ -79,6 +88,22 @@ function paidKeys(db) {
   const m = new Map();
   db.paid.forEach(p => p.items.forEach(i => m.set(i.key, { ...i, cardId: p.cardId, due: p.due })));
   return m;
+}
+const moveKey = c => c.key.startsWith('fix:') ? c.key : c.key.slice(0, c.key.lastIndexOf(':'));
+/* Joga o que está em aberto numa fatura para a do mês seguinte (as parcelas seguintes vão junto) */
+function pushInvoice(db, cardId, ym, fromNowOn) {
+  const card = db.cards.find(c => c.id === cardId), next = addM(ym, 1);
+  const open = () => invoices(db).filter(i => i.cardId === cardId && i.due.slice(0, 7) === ym).flatMap(i => i.items.filter(c => !c.paid));
+  if (fromNowOn && !(card.first > next)) card.first = next;
+  db.moved = db.moved || {};
+  new Set(open().map(moveKey)).forEach(k => db.moved[k] = (db.moved[k] || 0) + 1);
+}
+/* Desfaz: traz de volta um mês o que foi jogado para esta fatura */
+function pullInvoice(db, cardId, ym) {
+  const card = db.cards.find(c => c.id === cardId);
+  const keys = new Set(invoices(db).filter(i => i.cardId === cardId && i.due.slice(0, 7) === ym).flatMap(i => i.items.filter(c => !c.paid)).map(moveKey));
+  if (card.first === ym) delete card.first;
+  keys.forEach(k => { if ((db.moved || {})[k]) { if (--db.moved[k] <= 0) delete db.moved[k]; } });
 }
 /* Faturas: o que já foi pago fica congelado; o resto segue as datas atuais do cartão */
 function invoices(db) {
@@ -195,7 +220,7 @@ function merge3(base, mine, theirs) {
     const map = l => new Map((l || []).map(x => [x.id, x])), o = map(b[k]), m = map(mine[k]), t = map(theirs[k]);
     out[k] = [...new Set([...m.keys(), ...t.keys()])].map(id => pick(o.get(id), m.get(id), t.get(id))).filter(Boolean);
   });
-  ['received', 'fixedPaid', 'snaps', 'limits'].forEach(k => {
+  ['received', 'moved', 'fixedPaid', 'snaps', 'limits'].forEach(k => {
     const o = b[k] || {}, m = mine[k] || {}, t = theirs[k] || {};
     out[k] = {};
     new Set([...Object.keys(m), ...Object.keys(t)]).forEach(id => { const v = pick(o[id], m[id], t[id]); if (v !== undefined) out[k][id] = v; });
@@ -209,4 +234,4 @@ function merge3(base, mine, theirs) {
   out.prefs = mine.prefs;
   return out;
 }
-if (typeof module !== 'undefined') module.exports = { limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
+if (typeof module !== 'undefined') module.exports = { pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };

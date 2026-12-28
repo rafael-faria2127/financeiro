@@ -281,6 +281,7 @@ function editCard(c) {
     { k: 'color', label: 'Cor do ícone', type: 'select', value: n.color, options: Object.keys(COLORS).map(x => [x, COLORS[x][2]]) },
     { k: 'due', label: 'Dia do vencimento', type: 'number', value: n.due }, { k: 'best', label: 'Melhor dia de compra', type: 'number', value: n.best },
     { k: 'limit', label: 'Limite do cartão (opcional)', type: 'money', value: n.limit },
+    { k: 'first', label: 'Primeira fatura só em (opcional)', type: 'month', value: n.first || '' },
     { k: 'accountId', label: 'Fatura sai da conta', type: 'select', value: n.accountId, options: opts(db.accounts) },
     { k: 'auto', label: 'Descontar a fatura sozinho no vencimento', type: 'checkbox', value: n.auto !== false },
     { k: 'openDue', label: 'Só para cartão novo: fatura aberta vence em', type: 'date', value: n.openDue },
@@ -301,14 +302,26 @@ function editLimit(c) {
 }
 function invoiceBox(i) {
   const c = by(db.cards, i.cardId);
+  const veio = c && i.open && (c.first === i.due.slice(0, 7) || i.items.some(x => !x.paid && (db.moved || {})[moveKey(x)]));
   return box(`<div class="row"><span><b>${br(i.due)} · ${esc(c ? c.name : '—')}</b><br><span class="small">${i.open ? 'Em aberto ' + brl(i.open) : 'Paga'}</span></span><b>${brl(i.total)}</b></div><div class="acts">${btn('Ver itens', () => showInvoice(i))}${i.open ? btn('Marcar paga', () => form('Pagar fatura', [
     { k: 'date', label: 'Pago em', type: 'date', value: today() }, { k: 'accountId', label: 'Saiu da conta', type: 'select', value: c && c.accountId, options: opts(db.accounts) }
-  ], o => { if (!need(o.date, 'Escolha a data.')) return false; payInvoice(db, i, o.date, o.accountId, Date.now()); })) : btn('Desfazer pagamento', () => {
+  ], o => { if (!need(o.date, 'Escolha a data.')) return false; payInvoice(db, i, o.date, o.accountId, Date.now()); })) + btn('Jogar para frente', () => jogar(i)) : btn('Desfazer pagamento', () => {
     if (!sure('Reabrir esta fatura?')) return;
     db.paid = db.paid.filter(p => !(p.cardId === i.cardId && p.due === i.due));
     if (c && c.auto !== false && i.due <= today()) { c.auto = false; alert('Desliguei o desconto automático deste cartão. Religue em Editar quando quiser.'); }
     commit();
-  })}</div>`);
+  })}</div>${veio ? btn('Desfazer: voltar um mês', () => desfazerJogada(i), 'link') : ''}`);
+}
+function jogar(i) {
+  const c = by(db.cards, i.cardId), ym = i.due.slice(0, 7), prox = mesNome(addM(ym, 1));
+  form(`Jogar para ${prox}`, [{ k: 'novas', label: `O ${esc(c.name)} só começa a cobrar em ${prox} (vale também para compras novas)`, type: 'checkbox', value: false }], o => {
+    pushInvoice(db, i.cardId, ym, o.novas);
+    fmonth = addM(ym, 1); toast(`Jogado para ${prox}`);
+  });
+}
+function desfazerJogada(i) {
+  if (!sure('Trazer de volta para o mês anterior o que está em aberto nesta fatura?')) return;
+  pullInvoice(db, i.cardId, i.due.slice(0, 7)); fmonth = addM(i.due.slice(0, 7), -1); commit();
 }
 function showInvoice(i) {
   const d = $('#dlg');
@@ -655,7 +668,7 @@ function vInicio() {
 /* ---------- Extrato ---------- */
 function allTx() {
   const t = [];
-  db.expenses.forEach(e => t.push({ type: 'despesa', date: e.method === 'Crédito' && e.imported ? dayIn(e.invMonth, 1) : e.date, desc: e.desc || e.cat, cat: e.cat, v: -e.value, sub: e.method === 'Crédito' ? nameOf(db.cards, e.cardId) + (e.n > 1 ? ' ' + e.n + 'x' : '') + (e.imported && e.invMonth ? ' · fatura ' + mesNome(e.invMonth) : '') : e.method, who: e.personId ? nameOf(db.people, e.personId) : '', edit: () => editExpense(e) }));
+  db.expenses.forEach(e => t.push({ type: 'despesa', date: e.method === 'Crédito' && e.imported ? dayIn(e.invMonth, 1) : e.date, desc: e.desc || e.cat, cat: e.cat, v: -e.value, sub: e.method === 'Crédito' ? nameOf(db.cards, e.cardId) + (e.n > 1 ? ' ' + e.n + 'x' : '') + (e.imported && e.invMonth ? ' · fatura ' + mesNome(addM(e.invMonth, (db.moved || {})[e.id] || 0)) : '') : e.method, who: e.personId ? nameOf(db.people, e.personId) : '', edit: () => editExpense(e) }));
   db.incomes.forEach(i => t.push({ type: 'receita', date: i.date, desc: i.desc || 'Receita', cat: '', v: i.value, sub: nameOf(db.accounts, i.accountId), who: '', edit: () => editIncome(i) }));
   Object.values(db.received).forEach(r => t.push({ type: 'receita', date: r.date, desc: 'Recebido: ' + r.name, cat: 'Por Fora', v: r.v, sub: nameOf(db.accounts, r.accountId), who: '', edit: () => { month = r.date.slice(0, 7); go('fora'); } }));
   db.transfers.forEach(x => t.push({ type: 'transferencia', date: x.date, desc: 'Transferência', cat: '', v: x.value, sub: nameOf(db.accounts, x.from) + ' → ' + nameOf(db.accounts, x.to), who: '', edit: () => editTransfer(x) }));
