@@ -14,7 +14,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 function blank() {
   return { v: 1, accounts: [{ id: 'din', name: 'Dinheiro' }], cards: [], cats: ['Geral', 'Lazer', 'Moto / Carro', 'Por Fora'],
     expenses: [], incomes: [], fixed: [], people: [], paid: [], fixedPaid: {}, received: {}, snaps: {},
-    meta: 0, budget: [], notes: [], dollar: { usd: 0, rate: 0, invested: 0 } };
+    meta: 0, budget: [], notes: [], limits: {}, goals: [], debts: [], transfers: [], prefs: {}, dollar: { usd: 0, rate: 0, invested: 0 } };
 }
 
 /* Vencimento da fatura em que uma compra feita na data d entra */
@@ -89,7 +89,7 @@ function payInvoice(db, inv, date, accountId, ts) {
 }
 /* Junta um arquivo de histórico sem apagar nem repetir nada */
 function merge(db, o) {
-  ['accounts', 'cards', 'people', 'fixed', 'expenses', 'incomes', 'paid'].forEach(k => {
+  ['accounts', 'cards', 'people', 'fixed', 'expenses', 'incomes', 'paid', 'goals', 'debts', 'transfers'].forEach(k => {
     const have = new Set(db[k].map(x => x.id));
     db[k].push(...(o[k] || []).filter(x => !have.has(x.id)));
   });
@@ -125,6 +125,7 @@ function events(db, now = today()) {
     const v = fixedValue(f, ym);
     if (v != null && !db.fixedPaid[f.id + '|' + ym]) add(dayIn(ym, f.day), f.mode === 'receita' ? v : -v, f.name, f.accountId, f.mode === 'receita' ? 'entrada' : 'saida', 0, { fixed: f.id, ym });
   }));
+  (db.transfers || []).forEach(t => { add(t.date, -t.value, 'Transferência', t.from, 'transf', t.ts); add(t.date, t.value, 'Transferência', t.to, 'transf', t.ts); });
   Object.values(db.received).forEach(r => add(r.date, r.v, 'Recebido: ' + r.name, r.accountId, 'recebido', r.ts));
   // previsto que ainda não foi pago e já venceu: não altera o saldo de hoje
   out.forEach(e => { e.pending = !!(e.inv || e.fixed) && e.date <= now; });
@@ -162,4 +163,14 @@ function monthSummary(db, ym, unmarked = {}) {
   const marcado = fora.filter(f => !unmarked[f.key]).reduce((s, f) => s + f.v, 0);
   return { entrou, saiu, fora, marcado, sobra: entrou - saiu + marcado };
 }
-if (typeof module !== 'undefined') module.exports = { merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
+/* gastos do mês por categoria (cartão conta no mês da fatura) */
+function byCategory(db, ym) {
+  const t = {};
+  const add = (c, v) => { t[c] = (t[c] || 0) + v; };
+  invoices(db).filter(i => i.due.slice(0, 7) === ym).forEach(i => i.items.forEach(c => add(c.cat || 'Geral', c.v)));
+  db.expenses.filter(e => e.method !== 'Crédito' && e.date.slice(0, 7) === ym).forEach(e => add(e.cat, e.value));
+  Object.entries(db.fixedPaid).filter(([k, p]) => k.endsWith('|' + ym) && !p.in).forEach(([, p]) => add('Fixa', p.v));
+  db.fixed.filter(f => f.mode === 'conta' && f.start <= ym && (!f.end || ym < f.end) && !db.fixedPaid[f.id + '|' + ym]).forEach(f => add('Fixa', fixedValue(f, ym) || 0));
+  return t;
+}
+if (typeof module !== 'undefined') module.exports = { byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
