@@ -105,9 +105,35 @@ nav button.mob{display:none}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
 .grid>*{margin:0}.grid>.wide{grid-column:1/-1}
 }
+#lock{position:fixed;inset:0;z-index:9;background:#0b2b16;color:#fff;overflow:auto;display:flex;padding:24px}
+#lock[hidden]{display:none}#lock form{margin:auto;width:min(100%,340px);text-align:center}
+#lock label{color:#9fe870;text-align:left}#lock input{background:#fff;color:#0b2b16}
+#lock .logo svg{width:56px;height:56px;fill:none;stroke:#9fe870;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+#lock h1{margin:12px 0 8px}#lock #err{color:#ffd166;min-height:20px;font-weight:700}#lock .link{color:#9fe870;margin-top:12px}#lock .note{font-size:12px;opacity:.85}
+.tools{display:flex;gap:8px}button.round{width:44px;padding:0;display:flex;align-items:center;justify-content:center;border-color:var(--line);border-radius:50%}
+button.round svg,.lockbtn svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
+.soft{opacity:.85;font-size:13px}
+.quick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:16px}
+.hero .quick button{display:flex;flex-direction:column;align-items:center;gap:6px;background:rgba(255,255,255,.08);border:0;color:#fff;font-size:11.5px;padding:10px 2px}
+.quick svg{width:22px;height:22px;fill:none;stroke:#9fe870;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.kpis .box{margin:0;padding:12px 14px}.kpis b{display:block;font-size:17px;font-weight:800;white-space:nowrap}
+.head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}.head h2{margin:0}.head button.link{margin:0}
+.lead{margin:4px 0 8px;font-size:15px}
+.row>span.date:first-child{flex:none;width:40px;text-align:center;font-size:10px;font-weight:700;background:var(--mint);border-radius:10px;padding:4px 0;line-height:1.2}
+.date b{display:block;font-size:16px}
+.row>.date+span{flex:1;min-width:0;text-align:left;white-space:normal}
+button.step{display:block;width:100%;text-align:left;border:0;border-top:1px solid var(--line);border-radius:0;padding:10px 0}
+.step.ok{padding:10px 0;border-top:1px solid var(--line);color:var(--mute);text-decoration:line-through}
+.box{box-shadow:0 1px 3px rgba(11,43,22,.06)}
+main h2+.menu{margin-bottom:4px}
+.lockbtn{margin-top:20px}
+@media(max-width:899px){button.pri.go{position:sticky;bottom:calc(76px + env(safe-area-inset-bottom));box-shadow:0 6px 18px rgba(11,43,22,.3)}}
+@media(min-width:900px){.kpis{grid-template-columns:repeat(4,minmax(0,1fr))}}
 </style>
 </head>
 <body>
+<div id="lock" hidden></div>
 <main id="app"></main>
 <nav id="nav"></nav>
 <dialog id="dlg"></dialog>

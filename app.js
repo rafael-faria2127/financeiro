@@ -1,8 +1,123 @@
 /* Telas */
 const KEY = 'meufinanceiro';
 let db;
-try { db = Object.assign(blank(), JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { db = blank(); }
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { alert('Não consegui salvar neste navegador. Não use aba anônima.'); } };
+db = blank();
+/* ---------- senha: os dados ficam cifrados no aparelho (AES-GCM, chave vinda da senha) ---------- */
+let key = null, salt = null, queue = Promise.resolve(), locked = true, seen = Date.now(), tries = 0, waitUntil = 0;
+const b64 = u => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const stored = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch (e) { return null; } };
+async function makeKey(pass, s) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: s, iterations: 310000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+function save() {
+  if (!key) return queue;
+  const k = key, s = salt, text = new TextEncoder().encode(JSON.stringify(db));
+  queue = queue.then(async () => {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, text));
+    localStorage.setItem(KEY, JSON.stringify({ enc: 1, salt: b64(s), iv: b64(iv), data: b64(data) }));
+  }).catch(() => alert('Não consegui salvar neste navegador. Não use aba anônima.'));
+  return queue;
+}
+async function setPassword(pass) { salt = crypto.getRandomValues(new Uint8Array(16)); key = await makeKey(pass, salt); }
+async function openWith(pass) {
+  const o = stored(), s = unb64(o.salt), k = await makeKey(pass, s);
+  const text = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, k, unb64(o.data));
+  db = Object.assign(blank(), JSON.parse(new TextDecoder().decode(text))); key = k; salt = s;
+}
+const hasPassword = () => !!(stored() || {}).enc;
+/* ---------- digital: a senha fica cifrada com uma chave que só a digital libera (WebAuthn PRF) ---------- */
+const BIO = KEY + '_digital';
+const bio = () => { try { return JSON.parse(localStorage.getItem(BIO)); } catch (e) { return null; } };
+async function prf(id, s) {
+  const r = await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, allowCredentials: [{ type: 'public-key', id }], userVerification: 'required', extensions: { prf: { eval: { first: s } } } } });
+  const out = r.getClientExtensionResults().prf?.results?.first;
+  if (!out) throw new Error('sem prf');
+  return crypto.subtle.importKey('raw', out, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+async function bioCreate(pass) {
+  const s = crypto.getRandomValues(new Uint8Array(32));
+  const c = await navigator.credentials.create({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { name: 'Meu Financeiro', id: location.hostname }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'Meu Financeiro', displayName: 'Meu Financeiro' },
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' }, extensions: { prf: {} } } });
+  if (!c.getClientExtensionResults().prf?.enabled) throw new Error('sem prf');
+  const id = new Uint8Array(c.rawId), k = await prf(id, s), iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, new TextEncoder().encode(pass)));
+  localStorage.setItem(BIO, JSON.stringify({ id: b64(id), s: b64(s), iv: b64(iv), data: b64(data) }));
+}
+async function bioPassword() {
+  const o = bio(), k = await prf(unb64(o.id), unb64(o.s));
+  return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, k, unb64(o.data)));
+}
+let enableBio = () => {
+  const d = $('#dlg');
+  d.innerHTML = `<form><h2 style="margin-top:0">Ativar digital</h2><p class="small">Quem souber o PIN ou o desenho da tela do celular, ou tiver a digital cadastrada nele, também consegue entrar.</p><label for="c0">Sua senha do app</label><input id="c0" type="password" autocomplete="off" required><button class="pri">Ativar</button><div class="acts"><button type="button" id="no">Cancelar</button></div></form>`;
+  d.querySelector('#no').onclick = () => d.close();
+  d.querySelector('form').onsubmit = async e => {
+    e.preventDefault();
+    const pass = d.querySelector('#c0').value;
+    try { await queue; const o = stored(); await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, await makeKey(pass, unb64(o.salt)), unb64(o.data)); }
+    catch (x) { return alert('Senha incorreta.'); }
+    try { await bioCreate(pass); } catch (x) { return alert('Não deu para ativar a digital neste navegador ou aparelho. A senha continua funcionando.'); }
+    d.close(); render(); toast('Digital ativada');
+  };
+  d.showModal();
+};
+function lockScreen() {
+  locked = true; key = null; db = blank(); shown = []; q = ''; exp = newExp(); inc = newInc(); tab = 'inicio';
+  const d = $('#dlg'); if (d.open) d.close(); d.innerHTML = '';
+  $('#app').innerHTML = ''; $('#nav').innerHTML = '';
+  const novo = !hasPassword(), el = $('#lock');
+  el.hidden = false;
+  const field = (id, t) => `<label for="${id}">${t}</label><input id="${id}" type="password" autocomplete="off" required>`;
+  el.innerHTML = `<form><div class="logo">${svg('cadeado')}</div><h1>Meu Financeiro</h1>
+    <p>${novo ? 'Crie uma senha com 6 caracteres ou mais. Ela protege seus dados neste aparelho.' : 'Digite sua senha para entrar.'}</p>
+    ${!novo && bio() ? `<button type="button" class="pri" id="dig">Entrar com digital</button>` : ''}
+    ${field('p1', 'Senha')}${novo ? field('p2', 'Repita a senha') : ''}
+    <p id="err" role="alert"></p><button class="pri">${novo ? 'Criar senha e entrar' : 'Entrar'}</button>
+    ${novo ? '<p class="note">Anote a senha. Sem ela, só dá para recuperar os dados por um backup.</p>' : '<button type="button" class="link" id="forgot">Esqueci a senha</button>'}</form>`;
+  const err = t => el.querySelector('#err').textContent = t;
+  el.querySelector('form').onsubmit = async e => {
+    e.preventDefault();
+    const pass = el.querySelector('#p1').value, b = el.querySelector('.pri');
+    if (novo && pass.length < 6) return err('Use 6 caracteres ou mais.');
+    if (novo && pass !== el.querySelector('#p2').value) return err('As duas senhas estão diferentes.');
+    if (Date.now() < waitUntil) return err(`Muitas tentativas. Espere ${Math.ceil((waitUntil - Date.now()) / 1000)} segundos.`);
+    b.disabled = true; err('');
+    try {
+      if (novo) { const old = stored(); db = Object.assign(blank(), old || {}); await setPassword(pass); await save(); }
+      else await openWith(pass);
+    } catch (x) {
+      b.disabled = false;
+      if (++tries >= 5) waitUntil = Date.now() + 30000 * (tries - 4);
+      return err(window.crypto && crypto.subtle ? 'Senha incorreta.' : 'Este navegador não permite proteger com senha. Abra pelo endereço do app.');
+    }
+    tries = 0; locked = false; seen = Date.now(); el.hidden = true; el.innerHTML = ''; boot();
+  };
+  const g = el.querySelector('#dig');
+  if (g) g.onclick = async () => {
+    err('');
+    try { await openWith(await bioPassword()); } catch (x) { return err('Não consegui ler a digital. Use a senha.'); }
+    tries = 0; locked = false; seen = Date.now(); el.hidden = true; el.innerHTML = ''; boot();
+  };
+  const f = el.querySelector('#forgot');
+  if (f) f.onclick = () => { if (confirm('Sem a senha não dá para ler os dados. Apagar TUDO deste aparelho para criar outra senha? Depois você importa um backup.')) { localStorage.removeItem(KEY); localStorage.removeItem(BIO); lockScreen(); } };
+}
+function changePassword() {
+  const d = $('#dlg');
+  d.innerHTML = `<form><h2 style="margin-top:0">Trocar senha</h2>${[['c0', 'Senha atual'], ['c1', 'Nova senha (6 ou mais)'], ['c2', 'Repita a nova']].map(([i, t]) => `<label for="${i}">${t}</label><input id="${i}" type="password" autocomplete="off" required>`).join('')}<button class="pri">Salvar</button><div class="acts"><button type="button" id="no">Cancelar</button></div></form>`;
+  d.querySelector('#no').onclick = () => d.close();
+  d.querySelector('form').onsubmit = async e => {
+    e.preventDefault();
+    const [a, n, r] = ['c0', 'c1', 'c2'].map(i => d.querySelector('#' + i).value);
+    if (!need(n.length >= 6 && n === r, 'A nova senha precisa ter 6 ou mais e ser igual nos dois campos.')) return;
+    try { await queue; const o = stored(); const k = await makeKey(a, unb64(o.salt)); await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, k, unb64(o.data)); }
+    catch (x) { return alert('Senha atual incorreta.'); }
+    await setPassword(n); await save(); localStorage.removeItem(BIO); d.close(); toast('Senha trocada. Ative a digital de novo.');
+  };
+  d.showModal();
+}
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const brlRaw = v => (v / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -59,6 +174,12 @@ const sure = msg => confirm(msg);
 const day = n => Number.isInteger(n) && n >= 1 && n <= 31;
 
 /* ---------- Lançar despesa ---------- */
+function parcHtml() {
+  const card = by(db.cards, exp.cardId), total = cents(exp.value), n = Math.max(1, Math.min(48, Math.floor(+exp.n || 1)));
+  if (!card || !(total > 0)) return '';
+  const first = invoiceDue(card, exp.date);
+  return box(split(total, n).map((v, i) => row(`${i + 1}/${n} · fatura ${br(i ? dayIn(addM(first.slice(0, 7), i), card.due) : first)}`, brl(v))).join(''));
+}
 function vLancar() {
   const ranked = exp.date ? bestCards(db, exp.date) : [];
   if (!ranked.some(r => r.c.id === exp.cardId)) exp.cardId = ranked.length ? ranked[0].c.id : '';
@@ -78,12 +199,8 @@ function vLancar() {
       const best = ranked[0];
       h += `<div class="best"><div class="row">${icon(best.c)}<span><b>Melhor cartão: ${esc(best.c.name)}</b><br>1ª fatura ${br(best.due)}, daqui a ${best.days} dias</span></div></div>
       <label>Cartão usado</label>${chips(ranked.map(r => [r.c.id, `${r.c.name} · ${r.days}d`]), exp.cardId, v => exp.cardId = v)}
-      <label for="np">Parcelas (1 = à vista)</label><input id="np" type="number" min="1" max="48" value="${exp.n}" data-m="exp.n" data-r>`;
-      const total = cents(exp.value), n = Math.max(1, Math.min(48, +exp.n || 1));
-      if (total > 0) {
-        const first = invoiceDue(card, exp.date);
-        h += box(split(total, n).map((v, i) => row(`${i + 1}/${n} · fatura ${br(i ? dayIn(addM(first.slice(0, 7), i), card.due) : first)}`, brl(v))).join(''));
-      }
+      <label for="np">Parcelas (1 = à vista)</label><input id="np" type="number" min="1" max="48" value="${exp.n}" data-m="exp.n">`;
+      h += `<div id="parc">${parcHtml()}</div>`;
     }
   } else h += `<label>Sai de qual conta?</label>${chips(accs, exp.accountId, v => exp.accountId = v)}`;
   h += btn('Lançar despesa', () => {
@@ -95,7 +212,7 @@ function vLancar() {
       cardId: exp.method === 'Crédito' ? exp.cardId : '', accountId: exp.method === 'Crédito' ? '' : exp.accountId,
       n: exp.method === 'Crédito' ? n : 1, personId: exp.cat === 'Por Fora' ? exp.personId : '' });
     exp = newExp(); commit(); toast('Despesa lançada');
-  }, 'pri');
+  }, 'pri go');
   const last = db.expenses.filter(e => !e.imported).sort((a, b) => b.ts - a.ts).slice(0, 15);
   if (last.length) h += '<h2>Últimos lançamentos (toque para editar)</h2>' + last.map(e => btn(`<span class="row"><span style="text-align:left">${dm(e.date)} · ${esc(e.desc || e.cat)}<br><span class="small">${e.method === 'Crédito' ? esc(nameOf(db.cards, e.cardId)) + (e.n > 1 ? ' · ' + e.n + 'x' : '') : esc(e.method)}</span></span><b>${brl(e.value)}</b></span>`, () => editExpense(e), 'add')).join('');
   return h;
@@ -315,6 +432,21 @@ function editPerson(p) {
     db.people = db.people.filter(x => x !== p);
   }));
 }
+/* por fora: a pessoa pode pagar em partes; cada pagamento é uma entrada separada */
+const gotKeys = k => Object.keys(db.received).filter(x => x === k || x.startsWith(k + '#'));
+const got = k => gotKeys(k).reduce((s, x) => s + db.received[x].v, 0);
+function receive(items, name) {
+  const pend = items.reduce((s, o) => s + o.v - got(o.key), 0);
+  form('Recebimento de ' + name, [{ k: 'v', label: `Quanto a pessoa pagou (falta ${brlRaw(pend)})`, type: 'money', value: pend }, { k: 'date', label: 'Recebido em', type: 'date', value: today() }, { k: 'accountId', label: 'Entrou na conta', type: 'select', options: opts(db.accounts) }], r => {
+    if (!need(r.v > 0 && r.v <= pend, 'Digite um valor até ' + brlRaw(pend) + '.') || !need(r.date, 'Escolha a data.')) return false;
+    let rest = r.v;
+    items.forEach(o => {
+      const v = Math.min(rest, o.v - got(o.key)); if (v <= 0) return;
+      let k = o.key, i = 1; while (db.received[k]) k = o.key + '#' + ++i;
+      db.received[k] = { v, date: r.date, accountId: r.accountId, name, ts: Date.now() }; rest -= v;
+    });
+  });
+}
 function vFora() {
   const owed = [];
   invoices(db).forEach(i => i.items.forEach(c => { if (c.personId || c.cat === 'Por Fora') owed.push({ ...c, date: i.due }); }));
@@ -324,12 +456,12 @@ function vFora() {
   let h = '<h1>Por Fora</h1>' + monthNav() + '<div class="small">Mostra o que está pendente até o fim do mês escolhido.</div>';
   const people = [...db.people, ...(owed.some(o => !o.personId && !db.received[o.key]) ? [{ id: '', name: 'A definir' }] : [])];
   h += people.map(p => {
-    const list = owed.filter(o => (o.personId || '') === p.id && o.date <= limit && (!db.received[o.key] || o.date.slice(0, 7) === month));
-    const pend = list.filter(o => !db.received[o.key]).reduce((s, o) => s + o.v, 0);
-    return box(row(`<b>${esc(p.name)}</b>`, `<b>${brl(pend)}</b>`) + list.map(o => `<div class="row"><span>${dm(o.date)} ${esc(o.desc)} ${o.part}<br><span class="small">${brl(o.v)}</span></span>${db.received[o.key]
-      ? btn('Recebido ✓', () => { if (sure('Voltar para pendente?')) { delete db.received[o.key]; commit(); } })
-      : btn('Recebi', () => form('Recebimento', [{ k: 'date', label: 'Recebido em', type: 'date', value: today() }, { k: 'accountId', label: 'Entrou na conta', type: 'select', options: opts(db.accounts) }],
-        r => { if (!need(r.date, 'Escolha a data.')) return false; db.received[o.key] = { ...r, v: o.v, name: p.name, ts: Date.now() }; }))}${db.expenses.some(e => o.key === e.id || o.key.startsWith(e.id + ':')) ? btn('Editar', () => editExpense(db.expenses.find(e => o.key === e.id || o.key.startsWith(e.id + ':')))) : ''}</div>`).join('') +
+    const open = o => o.v - got(o.key);
+    const list = owed.filter(o => (o.personId || '') === p.id && o.date <= limit && (open(o) > 0 || o.date.slice(0, 7) === month));
+    const due = list.filter(o => open(o) > 0), pend = due.reduce((s, o) => s + open(o), 0);
+    return box(row(`<b>${esc(p.name)}</b>`, `<b>${brl(pend)}</b>`) + (pend ? btn('Recebi um pagamento', () => receive(due, p.name), 'pri') : '') + list.map(o => `<div class="row"><span>${dm(o.date)} ${esc(o.desc)} ${o.part}<br><span class="small">${brl(o.v)}${got(o.key) && open(o) > 0 ? ' · pagou ' + brl(got(o.key)) + ', falta ' + brl(open(o)) : ''}</span></span>${open(o) <= 0
+      ? btn('Recebido ✓', () => { if (sure('Voltar para pendente?')) { gotKeys(o.key).forEach(k => delete db.received[k]); commit(); } })
+      : btn('Recebi', () => receive([o], p.name))}${db.expenses.some(e => o.key === e.id || o.key.startsWith(e.id + ':')) ? btn('Editar', () => editExpense(db.expenses.find(e => o.key === e.id || o.key.startsWith(e.id + ':')))) : ''}</div>`).join('') +
       (p.id ? `<div class="acts">${btn('+ Lançar', () => { exp = newExp(); exp.cat = 'Por Fora'; exp.personId = p.id; tab = 'lancar'; render(); })}${btn('Editar nome', () => editPerson(p))}${btn('Remover', () => { editPerson(p); $('#rm').click(); })}</div>` : ''));
   }).join('');
   return h + btn('+ Nova pessoa', () => editPerson(), 'add');
@@ -380,21 +512,42 @@ function firstNegative(ev) {
 const upcoming = (ev, days) => { const now = today(), lim = new Date(Date.parse(now) + days * 864e5).toISOString().slice(0, 10); return ev.filter(e => e.date >= now && e.date <= lim && e.v < 0 && !e.paid && (e.inv || e.fixed)); };
 
 /* ---------- Início ---------- */
+const reais = v => db.prefs.hide ? '••' : Math.abs(v) >= 100000 ? (v / 100000).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' mil' : Math.round(v / 100).toLocaleString('pt-BR');
+function lineChart(pts) {
+  const W = 360, H = 110, lo = Math.min(0, ...pts.map(p => p.v)), hi = Math.max(1, ...pts.map(p => p.v));
+  const x = i => 24 + i * (W - 48) / (pts.length - 1), y = v => 20 + (hi - v) / (hi - lo) * (H - 20);
+  const line = pts.map((p, i) => `${x(i)},${y(p.v)}`).join(' ');
+  return `<svg class="chart" viewBox="0 0 ${W} ${H + 22}" role="img" aria-label="Saldo previsto no fim de cada mês">
+    <line x1="10" x2="${W - 10}" y1="${y(0)}" y2="${y(0)}" stroke="var(--line)"/>
+    <polygon points="${x(0)},${y(0)} ${line} ${x(pts.length - 1)},${y(0)}" fill="var(--green)" opacity=".12"/>
+    <polyline points="${line}" fill="none" stroke="var(--green)" stroke-width="2.5" stroke-linejoin="round"/>
+    ${pts.map((p, i) => `<circle cx="${x(i)}" cy="${y(p.v)}" r="4" fill="${p.v < 0 ? '#d0342c' : 'var(--green)'}"/><text x="${x(i)}" y="${y(p.v) - 8}" text-anchor="middle">${reais(p.v)}</text><text x="${x(i)}" y="${H + 16}" text-anchor="middle">${p.l}</text>`).join('')}</svg>`;
+}
+const link = (t, fn) => btn(t, fn, 'link');
+const head = (t, extra = '') => `<div class="head"><h2>${t}</h2>${extra}</div>`;
 function vInicio() {
   const ev = events(db), now = today(), ym = now.slice(0, 7);
-  if (!db.cards.length && !db.expenses.length) return `<h1>Bem-vindo</h1>${box('<h2 style="margin-top:0">Comece trazendo seus dados</h2><p>Toque no botão abaixo e escolha o arquivo <b>meus-dados.json</b>.</p><label for="imp">Importar arquivo</label><input type="file" id="imp">')}`;
+  if (!db.cards.length && !db.expenses.length) return `<h1>Bem-vindo</h1>${box('<h2>Comece trazendo seus dados</h2><p>Escolha o arquivo <b>meus-dados.json</b> ou um backup.</p><label for="imp">Importar arquivo</label><input type="file" id="imp">')}${btn('Começar do zero', () => go('saldo'), 'add')}`;
   const s = monthSummary(db, ym), saldo = balance(db, now, null, ev), fim = balance(db, dayIn(ym, 31), null, ev), neg = firstNegative(ev);
-  const up = upcoming(ev, 15), best = bestCards(db, now)[0];
-  let h = `<div class="top"><h1>Início</h1>${btn(db.prefs.hide ? 'Mostrar valores' : 'Ocultar valores', () => { db.prefs.hide = !db.prefs.hide; commit(); })}</div><div class="grid">`;
-  h += `<div class="hero wide">Saldo hoje<b class="big">${brl(saldo)}</b>Previsto no fim de ${MES[+ym.slice(5) - 1].toLowerCase()}: <b>${brl(fim)}</b><div class="acts">${btn('+ Despesa', () => go('lancar'))}${btn('+ Receita', () => go('receitas'))}${btn('Atualizar saldo', () => go('saldo'))}</div></div>`;
-  if (neg) h += `<div class="box alert wide"><b>Atenção:</b> pelo que está lançado, o saldo fica negativo em ${br(neg.date)} (${brl(neg.v)}). Confira se todas as entradas futuras, como o salário, estão cadastradas.</div>`;
-  if (!db.prefs.backup || diffDays(db.prefs.backup, now) > 15) h += `<div class="box alert wide">Seus dados ficam só neste aparelho. ${db.prefs.backup ? 'O último backup foi em ' + br(db.prefs.backup) + '.' : 'Você ainda não fez backup.'} ${btn('Fazer backup agora', exportFile)}</div>`;
-  h += box('<h2>Este mês</h2>' + row('Entra', brl(s.entrou)) + row('Sai', brl(s.saiu)) + row('Te devem (por fora)', brl(s.marcado)) + row('<b>Sobra</b>', `<b>${brl(s.sobra)}</b>`) + (db.meta ? bar(Math.max(0, s.sobra), db.meta, 'Meta de sobra ' + brl(db.meta), true) : ''));
-  h += box('<h2>Vence nos próximos 15 dias</h2>' + (up.map(e => row(`${dm(e.date)} · ${esc(e.desc)}`, brl(-e.v))).join('') || '<div class="small">Nada a pagar.</div>') + (best ? `<div class="best"><span>Melhor cartão hoje: <b>${esc(best.c.name)}</b>, paga só em ${br(best.due)} (${best.days} dias)</span></div>` : ''));
+  const up = upcoming(ev, 15), best = bestCards(db, now)[0], mes = MES[+ym.slice(5) - 1].toLowerCase(), hora = new Date().getHours();
+  let h = `<div class="top"><div><h1>${hora < 12 ? 'Bom dia' : hora < 18 ? 'Boa tarde' : 'Boa noite'}</h1><div class="small">${mesNome(ym)}</div></div><div class="tools">${btn(svg(db.prefs.hide ? 'fechado' : 'olho'), () => { db.prefs.hide = !db.prefs.hide; commit(); }, 'round')}${btn(svg('cadeado'), lockScreen, 'round')}</div></div><div class="grid">`;
+  h += `<div class="hero wide">Saldo hoje<b class="big">${brl(saldo)}</b><span class="soft">Fim de ${mes}: ${brl(fim)}</span><div class="quick">${[['lancar', 'Despesa'], ['receitas', 'Receita'], ['saldo', 'Saldo'], ['cartoes', 'Cartões']].map(([id, t]) => btn(svg(id) + `<span>${t}</span>`, () => go(id))).join('')}</div></div>`;
+  if (neg) h += `<div class="box alert wide"><b>Atenção:</b> o saldo fica negativo em ${br(neg.date)} (${brl(neg.v)}). ${link('Ver o calendário', () => { month = neg.date.slice(0, 7); calDay = neg.date; go('calendario'); })}</div>`;
+  h += `<div class="kpis wide">${[['Entra no mês', s.entrou, 'pos'], ['Sai no mês', s.saiu, ''], ['Falta te pagarem', s.fora.reduce((t, f) => t + Math.max(0, f.v - got(f.key)), 0), ''], ['Sobra', s.sobra, s.sobra < 0 ? 'neg' : 'pos']].map(([t, v, c]) => `<div class="box"><span class="small">${t}</span><b class="${c}">${brl(v)}</b></div>`).join('')}</div>`;
+  const pct = s.entrou ? Math.round(Math.max(0, s.saiu - s.marcado) / s.entrou * 100) : 0;
+  h += box(head('Como está o mês') + (s.entrou ? `<p class="lead">De cada R$ 100 que entram, <b>R$ ${pct}</b> são gastos seus.</p>${bar(Math.max(0, s.saiu - s.marcado), s.entrou, pct <= 70 ? 'Folga boa' : pct <= 100 ? 'Atenção: pouca folga' : 'Gastando mais do que entra')}` : '<p class="lead">Nenhuma entrada lançada neste mês.</p>') + (db.meta ? `<div class="small">${s.sobra >= db.meta ? '✓ Meta de sobra atingida' : 'Faltam ' + brl(db.meta - s.sobra) + ' para a meta de sobra'}</div>` : ''));
+  h += box(head('Próximos 15 dias', link('Calendário', () => go('calendario'))) + (up.map(e => `<div class="row"><span class="date"><b>${e.date.slice(8)}</b>${MES[+e.date.slice(5, 7) - 1].slice(0, 3)}</span><span>${esc(e.desc)}</span><span>${brl(-e.v)}</span></div>`).join('') || '<div class="small">Nada a pagar.</div>') + (best ? `<div class="best"><span>Para comprar hoje use o <b>${esc(best.c.name)}</b>: só paga em ${br(best.due)}.</span></div>` : ''));
+  const months = Array.from({ length: 6 }, (_, i) => { const m = addM(ym, i), x = monthSummary(db, m); return { l: MES[+m.slice(5) - 1].slice(0, 3), in: x.entrou, out: x.saiu, v: balance(db, dayIn(m, 31), null, ev) }; });
+  h += box(head('Saldo previsto', link('Ano', () => go('ano'))) + lineChart(months) + '<div class="small">Considera só o que já está lançado.</div>');
+  h += box(head('Entra x Sai') + chart(months));
   const cat = Object.entries(byCategory(db, ym)).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]);
-  h += box('<h2>Para onde vai o dinheiro</h2>' + donut(cat));
-  const months = Array.from({ length: 6 }, (_, i) => { const m = addM(ym, i); const x = monthSummary(db, m); return { l: MES[+m.slice(5) - 1].slice(0, 3), in: x.entrou, out: x.saiu }; });
-  h += box('<h2>Próximos 6 meses</h2>' + chart(months));
+  h += box(head('Para onde vai o dinheiro', link('Extrato', () => go('extrato'))) + donut(cat));
+  const all = invoices(db), cards = db.cards.filter(c => !c.off).map(c => ({ c, n: all.find(i => i.cardId === c.id && i.open) })).filter(x => x.n);
+  h += box(head('Próximas faturas', link('Cartões', () => go('cartoes'))) + (cards.map(({ c, n }) => `<div class="row">${icon(c)}<span><b>${esc(c.name)}</b><br><span class="small">vence ${br(n.due)}</span></span><span>${brl(n.open)}</span></div>`).join('') || '<div class="small">Nenhuma fatura em aberto.</div>'));
+  const steps = [['Fazer um backup', !!db.prefs.backup && diffDays(db.prefs.backup, now) <= 15, exportFile], ['Salvar o saldo desta semana', Object.keys(db.snaps).some(d => diffDays(d, now) <= 7), () => go('saldo')], ['Criar um objetivo', db.goals.length > 0, () => go('planejar')], ['Definir um limite de gasto', Object.keys(db.limits).length > 0, () => go('planejar')]];
+  const done = steps.filter(x => x[1]).length;
+  if (done < steps.length) h += box(head('Seus próximos passos') + bar(done, steps.length, `${done} de ${steps.length} feitos`) + steps.map(([t, ok, fn]) => ok ? `<div class="step ok">✓ ${t}</div>` : btn(`○ ${t}`, fn, 'step')).join(''));
+  if (db.goals.length) h += box(head('Objetivos', link('Planejar', () => go('planejar'))) + db.goals.map(g => `<b>${esc(g.name)}</b>${bar(g.saved, g.target, brl(g.saved) + ' de ' + brl(g.target))}`).join(''));
   return h + '</div>';
 }
 
@@ -403,6 +556,7 @@ function allTx() {
   const t = [];
   db.expenses.forEach(e => t.push({ type: 'despesa', date: e.method === 'Crédito' && e.imported ? dayIn(e.invMonth, 1) : e.date, desc: e.desc || e.cat, cat: e.cat, v: -e.value, sub: e.method === 'Crédito' ? nameOf(db.cards, e.cardId) + (e.n > 1 ? ' ' + e.n + 'x' : '') + (e.imported && e.invMonth ? ' · fatura ' + mesNome(e.invMonth) : '') : e.method, who: e.personId ? nameOf(db.people, e.personId) : '', edit: () => editExpense(e) }));
   db.incomes.forEach(i => t.push({ type: 'receita', date: i.date, desc: i.desc || 'Receita', cat: '', v: i.value, sub: nameOf(db.accounts, i.accountId), who: '', edit: () => editIncome(i) }));
+  Object.values(db.received).forEach(r => t.push({ type: 'receita', date: r.date, desc: 'Recebido: ' + r.name, cat: 'Por Fora', v: r.v, sub: nameOf(db.accounts, r.accountId), who: '', edit: () => { month = r.date.slice(0, 7); go('fora'); } }));
   db.transfers.forEach(x => t.push({ type: 'transferencia', date: x.date, desc: 'Transferência', cat: '', v: x.value, sub: nameOf(db.accounts, x.from) + ' → ' + nameOf(db.accounts, x.to), who: '', edit: () => editTransfer(x) }));
   return t.sort((a, b) => b.date.localeCompare(a.date));
 }
@@ -488,7 +642,7 @@ const GUIA = [
   ['Rotina de 1 minuto', 'Gastou, toque no botão + e lance. Uma vez por semana, confira o saldo no banco e salve em Saldo.'],
   ['Melhor dia de compra', 'É quando a fatura do mês já fechou. Comprando a partir dele, o pagamento fica para a fatura seguinte. O app já sugere o cartão que te dá mais prazo.'],
   ['Parcelado', 'Informe o valor total e o número de parcelas. Cada parcela cai na fatura do seu mês.'],
-  ['Por Fora', 'É compra sua no cartão que outra pessoa paga. Escolha a pessoa e, quando ela pagar, toque em Recebi.'],
+  ['Por Fora', 'É compra sua no cartão que outra pessoa paga. Escolha a pessoa e, quando ela pagar, toque em Recebi um pagamento e digite quanto foi, mesmo que seja só uma parte. Não lance também como Receita.'],
   ['Saldo previsto', 'É o último saldo que você salvou, mais o que vai entrar, menos o que vai sair. Só é certo se as entradas e contas futuras estiverem lançadas.'],
   ['Limite e reserva', 'Gaste menos do que entra, pague a fatura inteira e junte uma reserva para imprevistos antes de outros objetivos.'],
   ['PC e celular', 'Cada aparelho guarda os próprios dados. Para passar de um para outro, exporte o backup em Ajustes e importe no outro. O backup substitui o que estiver lá.']];
@@ -504,12 +658,14 @@ function tour() {
 }
 
 /* ---------- Menu e Ajustes ---------- */
+const GRUPOS = [['Dia a dia', ['lancar', 'receitas', 'saldo', 'cartoes', 'extrato', 'fixas']], ['Planejar', ['calendario', 'planejar', 'fora']], ['Análises', ['inicio', 'resumo', 'fluxo', 'ano']], ['App', ['aprender', 'ajustes']]];
 function vMenu() {
-  return '<h1>Menu</h1><div class="menu">' + PAGES.filter(p => p[0] !== 'menu').map(p => btn(svg(p[0]) + p[1], () => go(p[0]))).join('') + '</div>';
+  return '<h1>Menu</h1>' + GRUPOS.map(([g, ids]) => `<h2>${g}</h2><div class="menu">` + ids.map(id => btn(svg(id) + PAGES.find(p => p[0] === id)[1], () => go(id))).join('') + '</div>').join('') + btn(svg('cadeado') + ' Bloquear o app', lockScreen, 'add lockbtn');
 }
 function vAjustes() {
   let h = '<h1>Ajustes</h1><div class="grid">';
   h += box('<h2>Backup</h2><div class="small">Leva tudo para outro aparelho. Importar substitui o que está neste. Guarde o arquivo em local privado.</div>' + btn('Exportar backup', exportFile, 'pri') + '<label for="imp">Importar backup ou dados iniciais</label><input type="file" id="imp">');
+  h += box('<h2>Segurança</h2><div class="small">O app bloqueia toda vez que você sai dele e depois de 5 minutos parado.</div>' + (bio() ? btn('Desativar digital', () => { localStorage.removeItem(BIO); render(); }, 'add') : window.PublicKeyCredential ? btn('Ativar digital', enableBio, 'add') : '') + btn('Trocar senha', changePassword, 'add') + btn('Bloquear agora', lockScreen, 'add'));
   h += box('<h2>Aparência</h2>' + btn(db.prefs.dark ? 'Usar tema claro' : 'Usar tema escuro', () => { db.prefs.dark = !db.prefs.dark; commit(); }, 'add') + btn(db.prefs.hide ? 'Mostrar valores' : 'Ocultar valores', () => { db.prefs.hide = !db.prefs.hide; commit(); }, 'add') + btn('Rever apresentação', tour, 'add'));
   h += box('<h2>Categorias</h2>' + db.cats.map(c => c === 'Por Fora' ? row(c, 'fixa') : btn(esc(c), () => form('Categoria', [{ k: 'name', label: 'Nome', value: c }], o => {
     if (!need(o.name && !db.cats.includes(o.name), 'Nome vazio ou repetido.')) return false;
@@ -536,7 +692,7 @@ function valid(o) {
 }
 
 /* ---------- base ---------- */
-const ICONS = { inicio: 'M4 11l8-7 8 7M6 10v10h12V10', extrato: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', lancar: 'M12 5v14M5 12h14', cartoes: 'M3 6h18v12H3zM3 10h18', receitas: 'M12 3v12M7 10l5 5 5-5M4 20h16',
+const ICONS = { cadeado: 'M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3', olho: 'M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6', fechado: 'M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6zM4 20L20 4', inicio: 'M4 11l8-7 8 7M6 10v10h12V10', extrato: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', lancar: 'M12 5v14M5 12h14', cartoes: 'M3 6h18v12H3zM3 10h18', receitas: 'M12 3v12M7 10l5 5 5-5M4 20h16',
   saldo: 'M4 7h15v12H4zM4 7l11-3v3M15 13h1', fixas: 'M5 5h14v15H5zM5 10h14M8 3v4M16 3v4', resumo: 'M5 20v-7M12 20V4M19 20v-11', menu: 'M4 7h16M4 12h16M4 17h16',
   calendario: 'M5 5h14v15H5zM5 10h14M9 14h.01M15 14h.01', planejar: 'M12 3a9 9 0 1 0 9 9M12 7a5 5 0 1 0 5 5M12 12l7-7', fora: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6M3 20c0-4 3-6 6-6s6 2 6 6M17 8v6M14 11h6',
   fluxo: 'M4 5h16v14H4zM4 10h16M10 5v14', ano: 'M4 19l5-6 4 3 7-9', aprender: 'M12 6c-3-2-6-2-8-1v13c2-1 5-1 8 1 3-2 6-2 8-1V5c-2-1-5-1-8 1zM12 6v13', ajustes: 'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4' };
@@ -558,7 +714,7 @@ function toast(t) {
   document.body.appendChild(d); setTimeout(() => d.remove(), 1800);
 }
 const models = { q: v => q = v, 'exp.value': v => exp.value = v, 'exp.date': v => exp.date = v, 'exp.desc': v => exp.desc = v, 'exp.n': v => exp.n = v, 'inc.value': v => inc.value = v, 'inc.date': v => inc.date = v, 'inc.desc': v => inc.desc = v, snapDate: v => snapDate = v || today() };
-document.addEventListener('input', e => { const k = e.target.dataset.m; if (!k) return; models[k](e.target.value); if (k === 'q') $('#list').innerHTML = txList(); });
+document.addEventListener('input', e => { const k = e.target.dataset.m; if (!k) return; models[k](e.target.value); if (k === 'q') $('#list').innerHTML = txList(); else if ((k === 'exp.value' || k === 'exp.n') && $('#parc')) $('#parc').innerHTML = parcHtml(); });
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.dataset.fora !== undefined) { unmarked[t.dataset.fora] = !t.checked; render(); }
@@ -572,14 +728,23 @@ document.addEventListener('change', e => {
       if (!confirm('Substituir tudo que está neste aparelho por este arquivo?')) return;
       db = Object.assign(blank(), o);
     }
-    applyDue(db); commit(); toast('Dados importados');
+    db.prefs.tour = true; applyDue(db); commit(); toast('Dados importados');
   });
   else if (t.id === 'ft') { ftype = t.value; render(); }
   else if (t.id === 'fc') { fcat = t.value; render(); }
-  else if (t.dataset.r !== undefined || t.dataset.m === 'exp.value') render();
+  else if (t.dataset.r !== undefined) render();
 });
-function boot() { if (applyDue(db)) save(); render(); if (!db.prefs.tour) tour(); }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('#dlg').open) boot(); });
-boot();
+function boot() { if (locked) return; if (applyDue(db)) save(); render(); if (!db.prefs.tour) tour(); }
+const idle = ms => !locked && Date.now() - seen > ms;
+let picking = 0;
+document.addEventListener('click', e => { if (e.target.type === 'file') picking = Date.now(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (!locked && Date.now() - picking > 120000) lockScreen(); return; }
+  if (idle(300000)) lockScreen(); else if (!$('#dlg').open) boot();
+});
+window.addEventListener('pagehide', () => { if (!locked) lockScreen(); });
+['pointerdown', 'keydown'].forEach(t => document.addEventListener(t, () => { seen = Date.now(); }));
+setInterval(() => { if (idle(300000)) lockScreen(); }, 15000);
+lockScreen();
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js');
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
