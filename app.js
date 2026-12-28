@@ -678,7 +678,7 @@ function vMenu() {
 function vAjustes() {
   let h = '<h1>Ajustes</h1><div class="grid">';
   h += box('<h2>Backup</h2><div class="small">Importar substitui o que está neste aparelho. O backup com senha só abre com a senha de quando foi criado. Se esquecer a senha, só o backup sem senha recupera.</div>' + btn('Exportar backup com senha', exportProtegido, 'pri') + btn('Exportar sem senha', exportAberto, 'add') + '<label for="imp">Importar backup ou dados iniciais</label><input type="file" id="imp">');
-  h += box('<h2>Segurança</h2><div class="small">O app bloqueia toda vez que você sai dele e depois de 5 minutos parado.</div>' + (bio() ? btn('Desativar digital', () => { localStorage.removeItem(BIO); render(); }, 'add') : window.PublicKeyCredential ? btn('Ativar digital', enableBio, 'add') : '') + btn('Trocar senha', changePassword, 'add') + btn('Bloquear agora', lockScreen, 'add'));
+  h += box('<h2>Segurança</h2><div class="small">O app pede a senha quando você fecha e abre (ou atualiza a página) e depois do tempo sem uso escolhido abaixo. Trocar de aba ou de app não bloqueia antes disso.</div>' + (bio() ? btn('Desativar digital', () => { localStorage.removeItem(BIO); render(); }, 'add') : window.PublicKeyCredential ? btn('Ativar digital', enableBio, 'add') : '') + [5, 10].map(m => btn(((db.prefs.lock || 5) === m ? '✓ ' : '') + `Bloquear após ${m} minutos sem uso`, () => { db.prefs.lock = m; commit(); }, 'add')).join('') + btn('Trocar senha', changePassword, 'add') + btn('Bloquear agora', lockScreen, 'add'));
   if (window.cloudBox) h += cloudBox();
   h += box('<h2>Aparência</h2>' + btn(db.prefs.dark ? 'Usar tema claro' : 'Usar tema escuro', () => { db.prefs.dark = !db.prefs.dark; commit(); }, 'add') + btn(db.prefs.hide ? 'Mostrar valores' : 'Ocultar valores', () => { db.prefs.hide = !db.prefs.hide; commit(); }, 'add') + btn('Rever apresentação', tour, 'add'));
   h += box('<h2>Categorias</h2>' + db.cats.map(c => c === 'Por Fora' ? row(c, 'fixa') : btn(esc(c), () => form('Categoria', [{ k: 'name', label: 'Nome', value: c }], o => {
@@ -771,17 +771,19 @@ document.addEventListener('change', e => {
 });
 function boot() { if (locked) return; if (applyDue(db)) save(); render(); if (!db.prefs.tour) tour(); window.onOpen?.(); }
 const idle = ms => !locked && Date.now() - seen > ms;
+const limite = () => (db.prefs.lock === 10 ? 10 : 5) * 60000;
 let picking = 0;
 document.addEventListener('click', e => { if (e.target.type === 'file') picking = Date.now(); });
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { if (!locked && Date.now() - picking > 120000) lockScreen(); return; }
+  if (document.hidden) return;
   picking = 0;
-  if (idle(300000)) lockScreen(); else if (!$('#dlg').open) boot();
+  if (idle(limite())) lockScreen(); else if (!$('#dlg').open) boot();
 });
 window.addEventListener('focus', () => { picking = 0; });
 window.addEventListener('pagehide', () => { if (!locked) lockScreen(); });
-['pointerdown', 'keydown'].forEach(t => document.addEventListener(t, () => { seen = Date.now(); }));
-setInterval(() => { if (idle(300000)) lockScreen(); }, 15000);
+// se o tempo já estourou, o primeiro toque bloqueia em vez de renovar
+['pointerdown', 'keydown', 'pointermove', 'wheel', 'touchstart', 'scroll'].forEach(t => document.addEventListener(t, () => { if (idle(limite())) lockScreen(); else seen = Date.now(); }, { capture: true, passive: true }));
+setInterval(() => { if (idle(limite())) lockScreen(); }, 15000);
 lockScreen();
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js');
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
