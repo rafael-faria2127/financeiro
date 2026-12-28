@@ -55,12 +55,12 @@ function cardCharges(db) {
   const byId = Object.fromEntries(db.cards.map(c => [c.id, c]));
   db.expenses.filter(e => e.method === 'Crédito').forEach(e => {
     const card = byId[e.cardId]; if (!card) return;
-    let first = e.invMonth ? dayIn(e.invMonth, card.due) : invoiceDue(card, e.date);
+    let first = e.invMonth ? (e.refund && (card.openDue || '').startsWith(e.invMonth) ? card.openDue : dayIn(e.invMonth, card.due)) : invoiceDue(card, e.date);
     const pulo = (db.moved || {})[e.id]; // jogada para frente
     if (pulo) first = dayIn(addM(first.slice(0, 7), pulo), card.due);
     split(e.value, e.n || 1).forEach((v, i) => out.push({
       key: `${e.id}:${i}`, cardId: card.id, due: i ? dayIn(addM(first.slice(0, 7), i), card.due) : first,
-      v, desc: e.desc || e.cat, cat: e.cat, personId: e.personId, part: e.n > 1 ? `${i + 1}/${e.n}` : '', exp: e.id, ts: e.ts }));
+      v, desc: e.desc || e.cat, cat: e.cat, personId: e.personId, refund: e.refund, ref: e.ref, part: e.n > 1 ? `${i + 1}/${e.n}` : '', exp: e.id, ts: e.ts }));
   });
   db.fixed.filter(f => f.mode === 'cartao' && byId[f.cardId]).forEach(f => fixedMonths(f, until).forEach(ym => {
     const v = fixedValue(f, ym); if (v == null) return;
@@ -123,7 +123,7 @@ function invoices(db) {
 function payInvoice(db, inv, date, accountId, ts) {
   const items = inv.items.filter(i => !i.paid);
   if (!items.length) return;
-  db.paid.push({ id: uid(), cardId: inv.cardId, due: inv.due, date, accountId, ts, items: items.map(i => ({ key: i.key, v: i.v, desc: i.desc, cat: i.cat, personId: i.personId, part: i.part })) });
+  db.paid.push({ id: uid(), cardId: inv.cardId, due: inv.due, date, accountId, ts, items: items.map(i => ({ key: i.key, v: i.v, desc: i.desc, cat: i.cat, personId: i.personId, part: i.part, refund: i.refund, ref: i.ref })) });
 }
 /* Junta um arquivo de histórico sem apagar nem repetir nada */
 function merge(db, o) {
@@ -186,6 +186,12 @@ function balance(db, date, accountId, ev = events(db), now = today()) {
   });
   return b;
 }
+/* abate o estorno do que a pessoa devia pela compra original */
+function netRefunds(list) {
+  const out = list.filter(x => !x.ref).map(x => ({ ...x }));
+  list.filter(x => x.ref).forEach(r => { const o = out.find(x => x.key === r.ref); if (o) o.v = Math.max(0, o.v + r.v); });
+  return out;
+}
 /* Resumo por competência: fatura conta no mês do vencimento, mesmo se paga antes */
 function monthSummary(db, ym, unmarked = {}) {
   let entrou = db.incomes.filter(i => i.date.slice(0, 7) === ym).reduce((s, i) => s + i.value, 0);
@@ -198,8 +204,11 @@ function monthSummary(db, ym, unmarked = {}) {
   const fora = [];
   invoices(db).filter(i => i.due.slice(0, 7) === ym).forEach(i => i.items.forEach(c => { if (c.personId || c.cat === 'Por Fora') fora.push({ key: c.key, v: c.v, desc: c.desc, personId: c.personId, part: c.part }); }));
   db.expenses.filter(e => e.method !== 'Crédito' && e.date.slice(0, 7) === ym && (e.personId || e.cat === 'Por Fora')).forEach(e => fora.push({ key: e.id, v: e.value, desc: e.desc || e.cat, personId: e.personId, part: '' }));
-  const marcado = fora.filter(f => !unmarked[f.key]).reduce((s, f) => s + f.v, 0);
-  return { entrou, saiu, fora, marcado, sobra: entrou - saiu + marcado };
+  // estornos de outros meses também abatem a compra original
+  const est = invoices(db).flatMap(i => i.items).filter(c => c.ref);
+  const liquido = netRefunds([...fora.filter(f => !est.some(r => r.key === f.key)), ...est]).filter(f => f.v > 0);
+  const marcado = liquido.filter(f => !unmarked[f.key]).reduce((s, f) => s + f.v, 0);
+  return { entrou, saiu, fora: liquido, marcado, sobra: entrou - saiu + marcado };
 }
 /* gastos do mês por categoria (cartão conta no mês da fatura) */
 function byCategory(db, ym) {
@@ -234,4 +243,4 @@ function merge3(base, mine, theirs) {
   out.prefs = mine.prefs;
   return out;
 }
-if (typeof module !== 'undefined') module.exports = { pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
+if (typeof module !== 'undefined') module.exports = { netRefunds, pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };

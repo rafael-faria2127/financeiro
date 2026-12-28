@@ -204,7 +204,7 @@ function parcHtml() {
 }
 function recentes() {
   const seen = new Set();
-  return [...db.expenses].sort((a, b) => b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0)).filter(e => { const k = (e.desc || '').trim().toLowerCase(); if (!k || seen.has(k)) return false; seen.add(k); return true; }).slice(0, 6);
+  return db.expenses.filter(e => !e.refund).sort((a, b) => b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0)).filter(e => { const k = (e.desc || '').trim().toLowerCase(); if (!k || seen.has(k)) return false; seen.add(k); return true; }).slice(0, 6);
 }
 function repetir(e) {
   exp = { ...newExp(), value: money(e.value), desc: e.desc, cat: db.cats.includes(e.cat) ? e.cat : 'Geral', method: e.method, cardId: e.cardId || '', accountId: e.accountId || '', n: e.n || 1, personId: e.personId || '' };
@@ -250,6 +250,7 @@ function vLancar() {
 }
 const isPaid = id => db.paid.some(p => p.items.some(i => i.key === id || i.key.startsWith(id + ':')));
 function editExpense(e) {
+  if (e.refund) return editRefund(e);
   const locked = isPaid(e.id);
   form('Editar lançamento', [
     { k: 'desc', label: 'Descrição', value: e.desc }, { k: 'value', label: 'Valor total', type: 'money', value: e.value },
@@ -269,6 +270,40 @@ function editExpense(e) {
     db.paid.forEach(p => p.items.forEach(i => { if (i.key.startsWith(e.id + ':')) Object.assign(i, { desc: e.desc || e.cat, cat: e.cat, personId: e.personId }); }));
   }, () => {
     if (!sure(locked ? 'Há parcelas já pagas. Remover apaga só as parcelas em aberto e mantém o que foi pago. Continuar?' : 'Remover este lançamento?')) return false;
+    db.expenses = db.expenses.filter(x => x !== e);
+  });
+}
+
+/* ---------- Estorno ---------- */
+function estornar(inv) {
+  const alvo = inv.open > 0 ? inv : invoices(db).find(x => x.cardId === inv.cardId && x.open > 0 && x.due >= inv.due);
+  if (!need(alvo, 'Não há fatura em aberto neste cartão para receber o estorno. Quando houver uma compra nova, lance nela.')) return;
+  const compras = inv.items.filter(c => c.v > 0);
+  const jaVoltou = k => -db.expenses.filter(e => e.refund && e.ref === k).reduce((s, e) => s + e.value, 0);
+  form('Lançar estorno', [
+    { k: 'ref', label: 'Qual compra foi estornada?', type: 'select', value: '', options: [['', 'Outra / valor avulso'], ...compras.map(c => [c.key, `${c.desc} ${c.part} · ${brlRaw(c.v)}`])] },
+    { k: 'value', label: 'Valor estornado (vazio = a compra inteira)', type: 'money', value: 0 },
+    { k: 'date', label: 'Dia do estorno', type: 'date', value: today() }
+  ], o => {
+    const c = compras.find(x => x.key === o.ref), resta = c ? c.v - jaVoltou(c.key) : 0;
+    const v = o.value > 0 ? o.value : c ? resta : 0;
+    if (!need(v > 0, c ? 'Essa compra já foi estornada por inteiro.' : 'Digite o valor do estorno.') || !need(o.date, 'Escolha o dia.')) return false;
+    if (!need(!c || v <= resta, `O máximo dessa compra é ${brlRaw(resta)}.`)) return false;
+    if (!need(v <= alvo.open, `A fatura de ${br(alvo.due)} tem ${brlRaw(alvo.open)} em aberto. Lance até esse valor e o restante na fatura seguinte.`)) return false;
+    db.expenses.push({ id: uid(), ts: Date.now(), value: -v, date: o.date, invMonth: alvo.due.slice(0, 7), desc: 'Estorno: ' + (c ? c.desc : 'compra'), cat: c ? c.cat || 'Geral' : 'Geral', method: 'Crédito', cardId: inv.cardId, accountId: '', n: 1, personId: (c && c.personId) || '', refund: true, ref: c ? c.key : '' });
+    applyDue(db); toast('Estorno lançado na fatura de ' + br(alvo.due));
+  });
+}
+function editRefund(e) {
+  const pago = isPaid(e.id);
+  form('Estorno', [{ k: 'desc', label: 'Descrição', value: e.desc }, { k: 'value', label: 'Valor estornado', type: 'money', value: -e.value }], o => {
+    if (!need(o.value > 0, 'Digite o valor.')) return false;
+    if (pago && o.value !== -e.value) { alert('Este estorno já entrou em uma fatura paga.'); return false; }
+    const inv = invoices(db).find(i => i.items.some(x => x.key === e.id + ':0'));
+    if (!need(pago || !inv || o.value <= inv.open - e.value, 'O estorno ficou maior que a fatura.')) return false;
+    e.desc = o.desc; e.value = -o.value;
+  }, () => {
+    if (!need(!pago, 'Este estorno já entrou em uma fatura paga. Reabra a fatura antes.') || !sure('Remover o estorno?')) return false;
     db.expenses = db.expenses.filter(x => x !== e);
   });
 }
@@ -305,7 +340,7 @@ function invoiceBox(i) {
   const veio = c && i.open && (c.first === i.due.slice(0, 7) || i.items.some(x => !x.paid && (db.moved || {})[moveKey(x)]));
   return box(`<div class="row"><span><b>${br(i.due)} · ${esc(c ? c.name : '—')}</b><br><span class="small">${i.open ? 'Em aberto ' + brl(i.open) : 'Paga'}</span></span><b>${brl(i.total)}</b></div><div class="acts">${btn('Ver itens', () => showInvoice(i))}${i.open ? btn('Marcar paga', () => form('Pagar fatura', [
     { k: 'date', label: 'Pago em', type: 'date', value: today() }, { k: 'accountId', label: 'Saiu da conta', type: 'select', value: c && c.accountId, options: opts(db.accounts) }
-  ], o => { if (!need(o.date, 'Escolha a data.')) return false; payInvoice(db, i, o.date, o.accountId, Date.now()); })) + btn('Jogar para frente', () => jogar(i)) : btn('Desfazer pagamento', () => {
+  ], o => { if (!need(o.date, 'Escolha a data.')) return false; payInvoice(db, i, o.date, o.accountId, Date.now()); })) + btn('Lançar estorno', () => estornar(i)) + btn('Jogar para frente', () => jogar(i)) : btn('Lançar estorno', () => estornar(i)) + btn('Desfazer pagamento', () => {
     if (!sure('Reabrir esta fatura?')) return;
     db.paid = db.paid.filter(p => !(p.cardId === i.cardId && p.due === i.due));
     if (c && c.auto !== false && i.due <= today()) { c.auto = false; alert('Desliguei o desconto automático deste cartão. Religue em Editar quando quiser.'); }
@@ -358,7 +393,7 @@ function verFaturas(id) {
   fcard = id; fmonth = (aberta || all[all.length - 1] || { due: today() }).due.slice(0, 7); go('fatura');
 }
 const soma = (items, nome) => Object.entries(items.reduce((o, c) => { const k = nome(c); o[k] = (o[k] || 0) + c.v; return o; }, {})).sort((a, b) => b[1] - a[1]);
-const partes = (lista, total) => lista.map(([t, v]) => `${row(esc(t), '<b>' + brl(v) + '</b>')}${bar(v, total, Math.round(v / total * 100) + '% da fatura', true).replace(/ · \d+%<\/div>$/, '</div>')}`).join('');
+const partes = (lista, total) => lista.map(([t, v]) => v <= 0 ? row(esc(t), '<b class="pos">' + brl(v) + '</b>') : `${row(esc(t), '<b>' + brl(v) + '</b>')}${bar(v, total, Math.round(v / total * 100) + '% da fatura', true).replace(/ · \d+%<\/div>$/, '</div>')}`).join('');
 function vFatura() {
   const all = invoices(db), ids = new Set(all.map(i => i.cardId));
   const cards = db.cards.filter(c => !c.off || ids.has(c.id));
@@ -373,7 +408,7 @@ function vFatura() {
   if (items.length && total > 0) {
     if (!fcard) h += box(head('Quanto é de cada cartão') + partes(soma(items, c => nameOf(db.cards, c.cardId)), total));
     h += box(head('Por categoria') + partes(soma(items, c => c.cat || 'Geral'), total));
-    h += box(head('Por tipo') + partes(soma(items, c => c.key.startsWith('fix:') ? 'Conta fixa' : c.part ? 'Parcelado' : 'À vista'), total));
+    h += box(head('Por tipo') + partes(soma(items, c => c.refund ? 'Estorno' : c.key.startsWith('fix:') ? 'Conta fixa' : c.part ? 'Parcelado' : 'À vista'), total));
     if (items.some(c => c.personId)) h += box(head('De quem é') + partes(soma(items, c => c.personId ? nameOf(db.people, c.personId) : 'Meu'), total));
   }
   if (fcard) h += doMes.map(invoiceBox).join('');
@@ -565,6 +600,7 @@ function vFora() {
   const owed = [];
   invoices(db).forEach(i => i.items.forEach(c => { if (c.personId || c.cat === 'Por Fora') owed.push({ ...c, date: i.due }); }));
   db.expenses.filter(e => e.method !== 'Crédito' && (e.personId || e.cat === 'Por Fora')).forEach(e => owed.push({ key: e.id, v: e.value, desc: e.desc || e.cat, personId: e.personId, date: e.date, part: '' }));
+  owed.splice(0, owed.length, ...netRefunds(owed).filter(o => o.v > 0 || got(o.key) > 0));
   owed.sort((a, b) => a.date.localeCompare(b.date));
   const limit = dayIn(month, 31);
   let h = '<h1>Por Fora</h1>' + monthNav() + '<div class="small">Mostra o que está pendente até o fim do mês escolhido.</div>';
