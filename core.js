@@ -173,4 +173,27 @@ function byCategory(db, ym) {
   db.fixed.filter(f => f.mode === 'conta' && f.start <= ym && (!f.end || ym < f.end) && !db.fixedPaid[f.id + '|' + ym]).forEach(f => add('Fixa', fixedValue(f, ym) || 0));
   return t;
 }
-if (typeof module !== 'undefined') module.exports = { byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
+/* junta o que mudou neste aparelho (mine) e na nuvem (theirs) desde a última sincronização (base) */
+function merge3(base, mine, theirs) {
+  const b = base || blank(), same = (x, y) => JSON.stringify(x) === JSON.stringify(y), pick = (o, m, t) => same(m, o) ? t : m;
+  const out = { ...blank() };
+  Object.keys(out).forEach(k => { const v = pick(b[k], mine[k], theirs[k]); if (v !== undefined) out[k] = v; });
+  ['accounts', 'cards', 'people', 'fixed', 'expenses', 'incomes', 'paid', 'goals', 'debts', 'transfers'].forEach(k => {
+    const map = l => new Map((l || []).map(x => [x.id, x])), o = map(b[k]), m = map(mine[k]), t = map(theirs[k]);
+    out[k] = [...new Set([...m.keys(), ...t.keys()])].map(id => pick(o.get(id), m.get(id), t.get(id))).filter(Boolean);
+  });
+  ['received', 'fixedPaid', 'snaps', 'limits'].forEach(k => {
+    const o = b[k] || {}, m = mine[k] || {}, t = theirs[k] || {};
+    out[k] = {};
+    new Set([...Object.keys(m), ...Object.keys(t)]).forEach(id => { const v = pick(o[id], m[id], t[id]); if (v !== undefined) out[k][id] = v; });
+  });
+  // os dois aparelhos podem ter pago a mesma fatura sozinhos: cada parcela vale uma vez
+  const seen = new Set();
+  out.paid = [...out.paid].sort((x, y) => (x.ts - y.ts) || x.id.localeCompare(y.id)).map(p => {
+    const items = p.items.filter(i => !seen.has(i.key)); items.forEach(i => seen.add(i.key));
+    return items.length === p.items.length ? p : { ...p, items };
+  }).filter(p => p.items.length);
+  out.prefs = mine.prefs;
+  return out;
+}
+if (typeof module !== 'undefined') module.exports = { merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };

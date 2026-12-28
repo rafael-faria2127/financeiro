@@ -3,7 +3,7 @@ const KEY = 'meufinanceiro';
 let db;
 db = blank();
 /* ---------- senha: os dados ficam cifrados no aparelho (AES-GCM, chave vinda da senha) ---------- */
-let key = null, salt = null, queue = Promise.resolve(), locked = true, seen = Date.now(), tries = 0, waitUntil = 0;
+let secret = null, key = null, salt = null, queue = Promise.resolve(), locked = true, seen = Date.now(), tries = 0, waitUntil = 0;
 const b64 = u => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
 const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const stored = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch (e) { return null; } };
@@ -18,14 +18,15 @@ function save() {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, text));
     localStorage.setItem(KEY, JSON.stringify({ enc: 1, salt: b64(s), iv: b64(iv), data: b64(data) }));
+    window.onSaved?.();
   }).catch(() => alert('Não consegui salvar neste navegador. Não use aba anônima.'));
   return queue;
 }
-async function setPassword(pass) { salt = crypto.getRandomValues(new Uint8Array(16)); key = await makeKey(pass, salt); }
+async function setPassword(pass) { salt = crypto.getRandomValues(new Uint8Array(16)); key = await makeKey(pass, salt); secret = pass; }
 async function openWith(pass) {
   const o = stored(), s = unb64(o.salt), k = await makeKey(pass, s);
   const text = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, k, unb64(o.data));
-  db = Object.assign(blank(), JSON.parse(new TextDecoder().decode(text))); key = k; salt = s;
+  db = Object.assign(blank(), JSON.parse(new TextDecoder().decode(text))); key = k; salt = s; secret = pass;
 }
 const hasPassword = () => !!(stored() || {}).enc;
 /* ---------- digital: a senha fica cifrada com uma chave que só a digital libera (WebAuthn PRF) ---------- */
@@ -59,13 +60,14 @@ let enableBio = () => {
     const pass = d.querySelector('#c0').value;
     try { await queue; const o = stored(); await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, await makeKey(pass, unb64(o.salt)), unb64(o.data)); }
     catch (x) { return alert('Senha incorreta.'); }
-    try { await bioCreate(pass); } catch (x) { return alert('Não deu para ativar a digital neste navegador ou aparelho. A senha continua funcionando.'); }
+    picking = Date.now();
+    try { await bioCreate(pass); picking = 0; } catch (x) { picking = 0; return alert('Não deu para ativar a digital neste navegador ou aparelho. A senha continua funcionando.'); }
     d.close(); render(); toast('Digital ativada');
   };
   d.showModal();
 };
 function lockScreen() {
-  locked = true; key = null; db = blank(); shown = []; q = ''; exp = newExp(); inc = newInc(); tab = 'inicio';
+  locked = true; window.onLock?.(); secret = null; key = null; db = blank(); shown = []; q = ''; exp = newExp(); inc = newInc(); tab = 'inicio';
   const d = $('#dlg'); if (d.open) d.close(); d.innerHTML = '';
   $('#app').innerHTML = ''; $('#nav').innerHTML = '';
   const novo = !hasPassword(), el = $('#lock');
@@ -102,7 +104,7 @@ function lockScreen() {
     tries = 0; locked = false; seen = Date.now(); el.hidden = true; el.innerHTML = ''; boot();
   };
   const f = el.querySelector('#forgot');
-  if (f) f.onclick = () => { if (confirm('Sem a senha não dá para ler os dados. Apagar TUDO deste aparelho para criar outra senha? Depois você importa um backup.')) { localStorage.removeItem(KEY); localStorage.removeItem(BIO); lockScreen(); } };
+  if (f) f.onclick = () => { if (confirm('Sem a senha não dá para ler os dados. Apagar TUDO deste aparelho para criar outra senha? Depois você importa um backup.')) { localStorage.removeItem(KEY); localStorage.removeItem(BIO); localStorage.removeItem(KEY + '_base'); localStorage.removeItem(KEY + '_antiga'); lockScreen(); } };
 }
 function changePassword() {
   const d = $('#dlg');
@@ -112,9 +114,9 @@ function changePassword() {
     e.preventDefault();
     const [a, n, r] = ['c0', 'c1', 'c2'].map(i => d.querySelector('#' + i).value);
     if (!need(n.length >= 6 && n === r, 'A nova senha precisa ter 6 ou mais e ser igual nos dois campos.')) return;
-    try { await queue; const o = stored(); const k = await makeKey(a, unb64(o.salt)); await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, k, unb64(o.data)); }
+    let o0; try { await queue; const o = stored(); o0 = o.salt; const k = await makeKey(a, unb64(o.salt)); await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, k, unb64(o.data)); }
     catch (x) { return alert('Senha atual incorreta.'); }
-    await setPassword(n); await save(); localStorage.removeItem(BIO); d.close(); toast('Senha trocada. Ative a digital de novo.');
+    const base = await window.baseRead?.(), antiga = await window.oldRead?.() || { pass: a, salt: o0 }; await setPassword(n); await save(); if (base) await window.baseWrite?.(base); await window.oldWrite?.(antiga); localStorage.removeItem(BIO); d.close(); toast('Senha trocada. Ative a digital de novo.');
   };
   d.showModal();
 }
@@ -442,7 +444,7 @@ function receive(items, name) {
     let rest = r.v;
     items.forEach(o => {
       const v = Math.min(rest, o.v - got(o.key)); if (v <= 0) return;
-      let k = o.key, i = 1; while (db.received[k]) k = o.key + '#' + ++i;
+      const k = db.received[o.key] ? o.key + '#' + uid() : o.key;
       db.received[k] = { v, date: r.date, accountId: r.accountId, name, ts: Date.now() }; rest -= v;
     });
   });
@@ -527,10 +529,10 @@ const link = (t, fn) => btn(t, fn, 'link');
 const head = (t, extra = '') => `<div class="head"><h2>${t}</h2>${extra}</div>`;
 function vInicio() {
   const ev = events(db), now = today(), ym = now.slice(0, 7);
-  if (!db.cards.length && !db.expenses.length) return `<h1>Bem-vindo</h1>${box('<h2>Comece trazendo seus dados</h2><p>Escolha o arquivo <b>meus-dados.json</b> ou um backup.</p><label for="imp">Importar arquivo</label><input type="file" id="imp">')}${btn('Começar do zero', () => go('saldo'), 'add')}`;
+  if (!db.cards.length && !db.expenses.length) return `<h1>Bem-vindo</h1>${box('<h2>Comece trazendo seus dados</h2><p>Escolha o arquivo <b>meus-dados.json</b> ou um backup.</p><label for="imp">Importar arquivo</label><input type="file" id="imp">')}${btn('Começar do zero', () => go('saldo'), 'add')}${window.cloudBox ? cloudBox() : ''}`;
   const s = monthSummary(db, ym), saldo = balance(db, now, null, ev), fim = balance(db, dayIn(ym, 31), null, ev), neg = firstNegative(ev);
   const up = upcoming(ev, 15), best = bestCards(db, now)[0], mes = MES[+ym.slice(5) - 1].toLowerCase(), hora = new Date().getHours();
-  let h = `<div class="top"><div><h1>${hora < 12 ? 'Bom dia' : hora < 18 ? 'Boa tarde' : 'Boa noite'}</h1><div class="small">${mesNome(ym)}</div></div><div class="tools">${btn(svg(db.prefs.hide ? 'fechado' : 'olho'), () => { db.prefs.hide = !db.prefs.hide; commit(); }, 'round')}${btn(svg('cadeado'), lockScreen, 'round')}</div></div><div class="grid">`;
+  let h = `<div class="top"><div><h1>${hora < 12 ? 'Bom dia' : hora < 18 ? 'Boa tarde' : 'Boa noite'}</h1><div class="small">${mesNome(ym)}${window.cloudShort ? cloudShort() : ''}</div></div><div class="tools">${btn(svg(db.prefs.hide ? 'fechado' : 'olho'), () => { db.prefs.hide = !db.prefs.hide; commit(); }, 'round')}${btn(svg('cadeado'), lockScreen, 'round')}</div></div><div class="grid">`;
   h += `<div class="hero wide">Saldo hoje<b class="big">${brl(saldo)}</b><span class="soft">Fim de ${mes}: ${brl(fim)}</span><div class="quick">${[['lancar', 'Despesa'], ['receitas', 'Receita'], ['saldo', 'Saldo'], ['cartoes', 'Cartões']].map(([id, t]) => btn(svg(id) + `<span>${t}</span>`, () => go(id))).join('')}</div></div>`;
   if (neg) h += `<div class="box alert wide"><b>Atenção:</b> o saldo fica negativo em ${br(neg.date)} (${brl(neg.v)}). ${link('Ver o calendário', () => { month = neg.date.slice(0, 7); calDay = neg.date; go('calendario'); })}</div>`;
   h += `<div class="kpis wide">${[['Entra no mês', s.entrou, 'pos'], ['Sai no mês', s.saiu, ''], ['Falta te pagarem', s.fora.reduce((t, f) => t + Math.max(0, f.v - got(f.key)), 0), ''], ['Sobra', s.sobra, s.sobra < 0 ? 'neg' : 'pos']].map(([t, v, c]) => `<div class="box"><span class="small">${t}</span><b class="${c}">${brl(v)}</b></div>`).join('')}</div>`;
@@ -544,7 +546,7 @@ function vInicio() {
   h += box(head('Para onde vai o dinheiro', link('Extrato', () => go('extrato'))) + donut(cat));
   const all = invoices(db), cards = db.cards.filter(c => !c.off).map(c => ({ c, n: all.find(i => i.cardId === c.id && i.open) })).filter(x => x.n);
   h += box(head('Próximas faturas', link('Cartões', () => go('cartoes'))) + (cards.map(({ c, n }) => `<div class="row">${icon(c)}<span><b>${esc(c.name)}</b><br><span class="small">vence ${br(n.due)}</span></span><span>${brl(n.open)}</span></div>`).join('') || '<div class="small">Nenhuma fatura em aberto.</div>'));
-  const steps = [['Fazer um backup', !!db.prefs.backup && diffDays(db.prefs.backup, now) <= 15, exportFile], ['Salvar o saldo desta semana', Object.keys(db.snaps).some(d => diffDays(d, now) <= 7), () => go('saldo')], ['Criar um objetivo', db.goals.length > 0, () => go('planejar')], ['Definir um limite de gasto', Object.keys(db.limits).length > 0, () => go('planejar')]];
+  const steps = [...(window.cloudBox ? [['Entrar com Google para sincronizar', cloudOn(), () => go('ajustes')]] : []), ['Fazer um backup', !!db.prefs.backup && diffDays(db.prefs.backup, now) <= 15, exportFile], ['Salvar o saldo desta semana', Object.keys(db.snaps).some(d => diffDays(d, now) <= 7), () => go('saldo')], ['Criar um objetivo', db.goals.length > 0, () => go('planejar')], ['Definir um limite de gasto', Object.keys(db.limits).length > 0, () => go('planejar')]];
   const done = steps.filter(x => x[1]).length;
   if (done < steps.length) h += box(head('Seus próximos passos') + bar(done, steps.length, `${done} de ${steps.length} feitos`) + steps.map(([t, ok, fn]) => ok ? `<div class="step ok">✓ ${t}</div>` : btn(`○ ${t}`, fn, 'step')).join(''));
   if (db.goals.length) h += box(head('Objetivos', link('Planejar', () => go('planejar'))) + db.goals.map(g => `<b>${esc(g.name)}</b>${bar(g.saved, g.target, brl(g.saved) + ' de ' + brl(g.target))}`).join(''));
@@ -645,10 +647,10 @@ const GUIA = [
   ['Por Fora', 'É compra sua no cartão que outra pessoa paga. Escolha a pessoa e, quando ela pagar, toque em Recebi um pagamento e digite quanto foi, mesmo que seja só uma parte. Não lance também como Receita.'],
   ['Saldo previsto', 'É o último saldo que você salvou, mais o que vai entrar, menos o que vai sair. Só é certo se as entradas e contas futuras estiverem lançadas.'],
   ['Limite e reserva', 'Gaste menos do que entra, pague a fatura inteira e junte uma reserva para imprevistos antes de outros objetivos.'],
-  ['PC e celular', 'Cada aparelho guarda os próprios dados. Para passar de um para outro, exporte o backup em Ajustes e importe no outro. O backup substitui o que estiver lá.']];
+  ['PC e celular', 'Em Ajustes, toque em Entrar com Google nos dois aparelhos e use a mesma senha do app. Os lançamentos passam de um para o outro sozinhos quando há internet. O backup em arquivo continua valendo como cópia extra.']];
 const vAprender = () => '<h1>Aprender</h1>' + GUIA.map(([t, x]) => `<details class="box"><summary><b>${t}</b></summary><p>${x.replace(/\n/g, '<br>')}</p></details>`).join('');
 function tour() {
-  const d = $('#dlg'), steps = [['Bem-vindo', 'O Início mostra quanto você tem, o que vence e para onde o dinheiro vai.'], ['Lançar', 'O botão + registra um gasto em poucos toques.'], ['Ajuda', 'Em Menu, Aprender explica cada parte. Seus dados ficam só neste aparelho, então faça backup.']];
+  const d = $('#dlg'), steps = [['Bem-vindo', 'O Início mostra quanto você tem, o que vence e para onde o dinheiro vai.'], ['Lançar', 'O botão + registra um gasto em poucos toques.'], ['Ajuda', 'Em Menu, Aprender explica cada parte. Em Ajustes, entre com o Google para usar no celular e no PC.']];
   let i = 0;
   const draw = () => {
     d.innerHTML = `<h2 style="margin-top:0">${steps[i][0]}</h2><p>${steps[i][1]}</p><button type="button" class="pri" id="nx">${i < 2 ? 'Próximo' : 'Começar'}</button>`;
@@ -666,6 +668,7 @@ function vAjustes() {
   let h = '<h1>Ajustes</h1><div class="grid">';
   h += box('<h2>Backup</h2><div class="small">Leva tudo para outro aparelho. Importar substitui o que está neste. Guarde o arquivo em local privado.</div>' + btn('Exportar backup', exportFile, 'pri') + '<label for="imp">Importar backup ou dados iniciais</label><input type="file" id="imp">');
   h += box('<h2>Segurança</h2><div class="small">O app bloqueia toda vez que você sai dele e depois de 5 minutos parado.</div>' + (bio() ? btn('Desativar digital', () => { localStorage.removeItem(BIO); render(); }, 'add') : window.PublicKeyCredential ? btn('Ativar digital', enableBio, 'add') : '') + btn('Trocar senha', changePassword, 'add') + btn('Bloquear agora', lockScreen, 'add'));
+  if (window.cloudBox) h += cloudBox();
   h += box('<h2>Aparência</h2>' + btn(db.prefs.dark ? 'Usar tema claro' : 'Usar tema escuro', () => { db.prefs.dark = !db.prefs.dark; commit(); }, 'add') + btn(db.prefs.hide ? 'Mostrar valores' : 'Ocultar valores', () => { db.prefs.hide = !db.prefs.hide; commit(); }, 'add') + btn('Rever apresentação', tour, 'add'));
   h += box('<h2>Categorias</h2>' + db.cats.map(c => c === 'Por Fora' ? row(c, 'fixa') : btn(esc(c), () => form('Categoria', [{ k: 'name', label: 'Nome', value: c }], o => {
     if (!need(o.name && !db.cats.includes(o.name), 'Nome vazio ou repetido.')) return false;
@@ -725,7 +728,7 @@ document.addEventListener('change', e => {
       if (!confirm('Juntar este arquivo ao que já está no app? Nada será apagado.')) return;
       merge(db, o);
     } else {
-      if (!confirm('Substituir tudo que está neste aparelho por este arquivo?')) return;
+      if (!confirm('Substituir tudo que está neste aparelho por este arquivo?' + (window.cloudOn?.() ? ' Como você está com a conta Google, a troca vale também para o outro aparelho.' : ''))) return;
       db = Object.assign(blank(), o);
     }
     db.prefs.tour = true; applyDue(db); commit(); toast('Dados importados');
@@ -734,14 +737,16 @@ document.addEventListener('change', e => {
   else if (t.id === 'fc') { fcat = t.value; render(); }
   else if (t.dataset.r !== undefined) render();
 });
-function boot() { if (locked) return; if (applyDue(db)) save(); render(); if (!db.prefs.tour) tour(); }
+function boot() { if (locked) return; if (applyDue(db)) save(); render(); if (!db.prefs.tour) tour(); window.onOpen?.(); }
 const idle = ms => !locked && Date.now() - seen > ms;
 let picking = 0;
 document.addEventListener('click', e => { if (e.target.type === 'file') picking = Date.now(); });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { if (!locked && Date.now() - picking > 120000) lockScreen(); return; }
+  picking = 0;
   if (idle(300000)) lockScreen(); else if (!$('#dlg').open) boot();
 });
+window.addEventListener('focus', () => { picking = 0; });
 window.addEventListener('pagehide', () => { if (!locked) lockScreen(); });
 ['pointerdown', 'keydown'].forEach(t => document.addEventListener(t, () => { seen = Date.now(); }));
 setInterval(() => { if (idle(300000)) lockScreen(); }, 15000);
