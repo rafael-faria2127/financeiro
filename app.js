@@ -125,7 +125,21 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const brlRaw = v => (v / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const brl = v => db.prefs.hide ? 'R$ ••••' : brlRaw(v);
 const money = v => (v / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 });
-const cents = s => { const t = String(s).replace(/[^\d,.-]/g, ''); const n = Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t); return Number.isFinite(n) ? Math.round(n * 100) : 0; };
+/* calculadora dos campos de valor: aceita 1.200 + 350,50 - 80 x 2 */
+const numero = t => Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : /^\d{1,3}(\.\d{3})+$/.test(t) ? t.replace(/\./g, '') : t);
+const cents = s => {
+  const t = String(s).replace(/\u2212/g, '-').replace(/[xX\u00d7]/g, '*').replace(/\u00f7/g, '/').replace(/[^\d,.+*/-]/g, '').replace(/[+*/-]+$/, '');
+  const p = t.match(/\d[\d.,]*|[+*/-]/g) || [];
+  let total = 0, termo = 0, sinal = 1, op = '', neg = 1;
+  for (const x of p) {
+    if (/\d/.test(x)) { const v = numero(x) * neg; neg = 1; termo = op === '*' ? termo * v : op === '/' ? termo / v : v; op = ''; }
+    else if (op || (!total && !termo && sinal === 1 && x === '-' && p[0] === x)) { if (x === '-') neg = -neg; }
+    else if (x === '+' || x === '-') { total += sinal * termo; termo = 0; sinal = x === '-' ? -1 : 1; }
+    else op = x;
+  }
+  const r = total + sinal * termo;
+  return Number.isFinite(r) ? Math.round(r * 100) : 0;
+};
 const br = d => d.split('-').reverse().join('/');
 const dm = d => br(d).slice(0, 5);
 const MES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
@@ -353,7 +367,7 @@ function vSaldo() {
     total += v;
     h += `<div class="row"><span>${esc(a.name)}</span><input style="width:150px;text-align:right" inputmode="decimal" aria-label="Saldo ${esc(a.name)}" data-acc="${a.id}" value="${money(v)}"></div>`;
   });
-  h += row('<b>Total</b>', `<b>${brl(total)}</b>`) + `<div class="small">${saved ? 'Saldo salvo por você neste dia.' : 'Calculado pelo app. Confira no banco e salve.'}</div></div>`;
+  h += row('<b>Total</b>', `<b id="tot">${brl(total)}</b>`) + `<div class="small">${saved ? 'Saldo salvo por você neste dia.' : 'Calculado pelo app. Confira no banco e salve.'}</div></div>`;
   h += btn('Salvar saldo do dia', () => {
     if (!need(snapDate && snapDate <= today(), 'Só dá para salvar saldo de hoje ou de dias passados.')) return;
     const values = {};
@@ -768,6 +782,43 @@ document.addEventListener('change', e => {
   else if (t.id === 'ft') { ftype = t.value; render(); }
   else if (t.id === 'fc') { fcat = t.value; render(); }
   else if (t.dataset.r !== undefined) render();
+});
+const campoValor = el => el instanceof HTMLInputElement && el.getAttribute('inputmode') === 'decimal';
+const temConta = v => /\d\s*[-+*/xX\u00d7\u00f7\u2212]/.test(v);
+const previa = el => { const o = $('#calc output'); if (o) o.textContent = temConta(el.value) ? '= ' + brl(cents(el.value)) : 'Some direto aqui'; };
+let campo = null;
+function calculadora(el) {
+  campo = el;
+  let b = $('#calc');
+  if (!b) {
+    b = document.createElement('div'); b.id = 'calc';
+    b.innerHTML = ['+', '\u2212', '\u00d7', '\u00f7'].map((s, i) => `<button type="button" aria-label="${['Somar', 'Subtrair', 'Multiplicar', 'Dividir'][i]}">${s}</button>`).join('') + '<output aria-live="polite"></output>';
+    b.addEventListener('pointerdown', e => e.preventDefault()); // mantém o teclado aberto
+    b.addEventListener('mousedown', e => e.preventDefault());
+    b.addEventListener('click', e => {
+      const k = e.target.closest('button'); if (!k || !campo.isConnected) return;
+      const v = campo.value.replace(/\s*[-+\u2212\u00d7\u00f7*/]\s*$/, '');
+      if (!v) return;
+      campo.value = v + ' ' + k.textContent + ' '; campo.focus(); campo.setSelectionRange(campo.value.length, campo.value.length);
+      campo.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+  const alvo = el.closest('.row') || el;
+  if (alvo.nextElementSibling !== b) alvo.after(b);
+  previa(el);
+}
+document.addEventListener('focusin', e => { if (campoValor(e.target)) calculadora(e.target); });
+document.addEventListener('input', e => {
+  if (!campoValor(e.target)) return;
+  previa(e.target);
+  if (e.target.dataset.acc !== undefined) $('#tot').textContent = brl([...document.querySelectorAll('[data-acc]')].reduce((a, x) => a + cents(x.value), 0));
+});
+// ao sair do campo, a conta vira o resultado
+document.addEventListener('focusout', e => {
+  const el = e.target;
+  if (!campoValor(el) || !temConta(el.value)) return;
+  el.value = money(cents(el.value));
+  el.dispatchEvent(new Event('input', { bubbles: true }));
 });
 function boot() { if (locked) return; if (applyDue(db)) save(); render(); if (!db.prefs.tour) tour(); window.onOpen?.(); }
 const idle = ms => !locked && Date.now() - seen > ms;
