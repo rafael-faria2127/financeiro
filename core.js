@@ -263,7 +263,11 @@ function monthSummary(db, ym, unmarked = {}) {
   const est = invoices(db).flatMap(i => i.items).filter(c => c.ref);
   const liquido = netRefunds([...fora.filter(f => !est.some(r => r.key === f.key)), ...est]).filter(f => f.v > 0);
   const marcado = liquido.filter(f => !unmarked[f.key]).reduce((s, f) => s + f.v, 0);
-  return { entrou, saiu, fora: liquido, marcado, sobra: entrou - saiu + marcado };
+  // sobra = saldo do último dia com lançamento - saldo do primeiro (as linhas do Fluxo diário)
+  const ev = events(db), dias = ev.filter(e => e.date.slice(0, 7) === ym).map(e => e.date).sort();
+  const d1 = dias[0] || '', d2 = dias[dias.length - 1] || '';
+  const ini = balance(db, d1 || dayIn(ym, 31), null, ev), fim = balance(db, d2 || dayIn(ym, 31), null, ev);
+  return { entrou, saiu, fora: liquido, marcado, d1, d2, ini, fim, sobra: fim - ini };
 }
 /* gastos do mês por categoria (cartão conta no mês da fatura) */
 function byCategory(db, ym) {

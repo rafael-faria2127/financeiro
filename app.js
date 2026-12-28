@@ -254,7 +254,8 @@ function vLancar() {
     db.expenses.push({ id: uid(), ts: Date.now(), value, date: exp.date, desc: exp.desc.trim(), cat: exp.cat, method: exp.method,
       cardId: exp.method === 'Crédito' ? exp.cardId : '', accountId: exp.method === 'Crédito' ? '' : exp.accountId,
       n: exp.method === 'Crédito' ? n : 1, personId: exp.cat === 'Por Fora' ? exp.personId : '' });
-    exp = newExp(); commit(); toast('Despesa lançada');
+    const quando = exp.method === 'Crédito' ? '' : exp.date;
+    exp = newExp(); commit(); toast('Despesa lançada'); if (quando) avisaAntigo(quando);
   }, 'pri go');
   const last = db.expenses.filter(e => !e.imported).sort((a, b) => b.ts - a.ts).slice(0, 15);
   if (last.length) h += '<h2>Últimos lançamentos (toque para editar)</h2>' + last.map(e => btn(`<span class="row"><span style="text-align:left">${dm(e.date)} · ${esc(e.desc || e.cat)}<br><span class="small">${e.method === 'Crédito' ? esc(nameOf(db.cards, e.cardId)) + (e.n > 1 ? ' · ' + e.n + 'x' : '') : esc(e.method)}</span></span><b>${brl(e.value)}</b></span>`, () => editExpense(e), 'add')).join('');
@@ -514,7 +515,8 @@ function vReceitas() {
     const value = cents(inc.value);
     if (!need(value > 0, 'Digite o valor.') || !need(inc.date, 'Escolha o dia.') || !need(inc.accountId, 'Cadastre uma conta.')) return;
     db.incomes.push({ id: uid(), ts: Date.now(), value, date: inc.date, desc: inc.desc.trim(), accountId: inc.accountId });
-    inc = newInc(); commit(); toast('Receita lançada');
+    const quando = inc.date;
+    inc = newInc(); commit(); toast('Receita lançada'); avisaAntigo(quando);
   }, 'pri');
   const list = [...db.incomes].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 24);
   if (list.length) h += '<h2>Receitas (toque para editar)</h2>' + list.map(i => btn(`<span class="row"><span style="text-align:left">${br(i.date)} · ${esc(i.desc || 'Receita')}</span><b>${brl(i.value)}</b></span>`, () => editIncome(i), 'add')).join('');
@@ -605,13 +607,11 @@ function vFixas() {
 /* ---------- Resumo ---------- */
 const monthNav = () => `<div class="nav">${btn('‹', () => { month = addM(month, -1); render(); })}<b>${mesNome(month)}</b>${btn('›', () => { month = addM(month, 1); render(); })}</div>`;
 function vResumo() {
-  const s = monthSummary(db, month, unmarked), ev = events(db);
-  const ini = balance(db, dayIn(addM(month, -1), 31), null, ev), fim = balance(db, dayIn(month, 31), null, ev);
+  const s = monthSummary(db, month);
   let h = '<h1>Resumo</h1>' + monthNav();
-  h += `<div class="hero">Sobra projetada no mês<b class="big">${brl(s.sobra)}</b>${db.meta ? 'Meta: ' + brl(db.meta) + (s.sobra >= db.meta ? ' · dentro da meta' : ' · faltam ' + brl(db.meta - s.sobra)) : ''}</div>`;
-  h += box(row('Entrou', brl(s.entrou)) + row('Saiu (tudo)', '− ' + brl(s.saiu)) + row('Por fora marcado (te pagam)', '+ ' + brl(s.marcado)));
-  h += box(row('Saldo no começo do mês', brl(ini)) + row('Saldo projetado no fim do mês', `<b>${brl(fim)}</b>`));
-  if (s.fora.length) h += '<h2>Marque o que não é seu</h2>' + box(s.fora.map(f => `<label class="row"><input type="checkbox" data-fora="${esc(f.key)}" ${unmarked[f.key] ? '' : 'checked'}><span>${esc(f.personId ? nameOf(db.people, f.personId) + ' · ' : '')}${esc(f.desc)} ${f.part}</span><b>${brl(f.v)}</b></label>`).join(''));
+  h += `<div class="hero">Sobra do mês<b class="big">${brl(s.sobra)}</b>${db.meta ? 'Meta: ' + brl(db.meta) + (s.sobra >= db.meta ? ' · dentro da meta' : ' · faltam ' + brl(db.meta - s.sobra)) : ''}</div>`;
+  h += box(row('Saldo no primeiro lançamento' + (s.d1 ? ` (dia ${s.d1.slice(8)})` : ''), brl(s.ini)) + row('Saldo no último lançamento' + (s.d2 ? ` (dia ${s.d2.slice(8)})` : ''), brl(s.fim)) + row('<b>Sobra (último − primeiro)</b>', `<b>${brl(s.sobra)}</b>`));
+  h += box(row('Entrou', brl(s.entrou)) + row('Saiu (tudo)', '− ' + brl(s.saiu)));
   const agora = byCategory(db, month), antes = byCategory(db, addM(month, -1));
   const nomes = [...new Set([...Object.keys(agora), ...Object.keys(antes)])].filter(c => agora[c] || antes[c]).sort((a, b) => (agora[b] || 0) - (agora[a] || 0));
   if (nomes.length) h += `<h2>Comparado com ${MES[+addM(month, -1).slice(5) - 1].toLowerCase()}</h2>` + box(nomes.map(c => { const d = (agora[c] || 0) - (antes[c] || 0); return row(`${esc(c)}<br><span class="small">antes ${brl(antes[c] || 0)}</span>`, `<b>${brl(agora[c] || 0)}</b><br><span class="small ${d > 0 ? 'neg' : 'pos'}">${d > 0 ? '▲ ' : d < 0 ? '▼ ' : ''}${brl(Math.abs(d))}</span>`); }).join(''));
@@ -698,9 +698,19 @@ function vFora() {
   return h + btn('+ Nova pessoa', () => editPerson(), 'add');
 }
 function vFluxo() {
-  const ev = events(db), days = [...new Set(ev.filter(e => e.date.slice(0, 7) === month).map(e => e.date))];
+  const ev = events(db), mov = ev.filter(e => e.date.slice(0, 7) === month && e.type !== 'transf').map(e => e.date);
+  const days = [...new Set([...mov, ...Object.keys(db.snaps).filter(d => d.slice(0, 7) === month)])].sort();
   const sum = (d, t) => { const v = ev.filter(e => e.date === d && t.includes(e.type)).reduce((s, e) => s + Math.abs(e.v), 0); return v ? money(v) : ''; };
-  return '<h1>Fluxo do dia a dia</h1>' + monthNav() + box(`<div class="scroll"><table><tr><th>Dia</th><th>Entrada</th><th>Saída</th><th>Diário</th><th>Saldo</th></tr>${days.map(d => `<tr><td>${d.slice(8)}</td><td>${sum(d, ['entrada', 'recebido'])}</td><td>${sum(d, ['saida'])}</td><td>${sum(d, ['diario'])}</td><td>${money(balance(db, d, null, ev))}</td></tr>`).join('')}</table></div>${days.length ? '' : 'Sem movimentos neste mês.'}`);
+  // nos dias com saldo salvo, mostra quanto ele difere da conta feita com os lançamentos
+  const ajuste = d => {
+    if (!db.snaps[d]) return '';
+    const vespera = new Date(Date.parse(d) - 864e5).toISOString().slice(0, 10);
+    if (!lastSnap(db, vespera)) return '<br><span class="small">✓</span>';
+    const conta = balance(db, vespera, null, ev) + ev.filter(e => e.date === d && !e.pending).reduce((s, e) => s + e.v, 0);
+    const dif = balance(db, d, null, ev) - conta;
+    return `<br><span class="small">✓${dif ? ' ' + (dif > 0 ? '+' : '') + (db.prefs.hide ? '••' : money(dif)) : ''}</span>`;
+  };
+  return '<h1>Fluxo do dia a dia</h1>' + monthNav() + help('O <b>✓</b> marca o dia em que você salvou o saldo. O saldo salvo vale mais que a conta dos lançamentos até aquele dia, e o número ao lado do ✓ mostra a diferença.') + box(`<div class="scroll"><table class="fluxo"><tr><th>Dia</th><th>Entrada</th><th>Saída</th><th>Diário</th><th>Saldo</th></tr>${days.map(d => `<tr><td>${d.slice(8)}</td><td>${sum(d, ['entrada', 'recebido'])}</td><td>${sum(d, ['saida'])}</td><td>${sum(d, ['diario'])}</td><td>${db.prefs.hide ? '••' : money(balance(db, d, null, ev))}${ajuste(d)}</td></tr>`).join('')}</table></div>${days.length ? '' : '<div class="small">Sem movimentos neste mês.</div>'}`);
 }
 function vAno() {
   const cards = db.cards, inv = invoices(db).filter(i => i.due.startsWith(String(year)));
@@ -708,7 +718,7 @@ function vAno() {
   const sums = MES.map((_, i) => monthSummary(db, `${year}-${pad(i + 1)}`));
   let h = `<h1>Visão do ano</h1><div class="nav">${btn('‹', () => { year--; render(); })}<b>${year}</b>${btn('›', () => { year++; render(); })}</div><h2>Faturas por cartão</h2>`;
   h += box(`<div class="scroll"><table><tr><th>Mês</th>${cards.map(c => `<th>${esc(c.name)}</th>`).join('')}<th>Total</th></tr>${MES.map((m, i) => `<tr><td>${m.slice(0, 3)}</td>${cards.map(c => `<td>${money(get(c.id, i + 1))}</td>`).join('')}<td><b>${money(cards.reduce((s, c) => s + get(c.id, i + 1), 0))}</b></td></tr>`).join('')}<tr><td><b>Ano</b></td>${cards.map(c => `<td><b>${money(inv.filter(x => x.cardId === c.id).reduce((s, x) => s + x.total, 0))}</b></td>`).join('')}<td><b>${money(inv.reduce((s, x) => s + x.total, 0))}</b></td></tr></table></div>`);
-  h += '<h2>Entrou, saiu e sobra</h2>' + box(`<div class="scroll"><table><tr><th>Mês</th><th>Entrou</th><th>Saiu</th><th>Por fora</th><th>Sobra</th></tr>${sums.map((s, i) => `<tr><td>${MES[i].slice(0, 3)}</td><td>${money(s.entrou)}</td><td>${money(s.saiu)}</td><td>${money(s.marcado)}</td><td><b>${money(s.sobra)}</b></td></tr>`).join('')}</table></div>`);
+  h += '<h2>Entrou, saiu e sobra</h2>' + box(`<div class="scroll"><table><tr><th>Mês</th><th>Entrou</th><th>Saiu</th><th>Por fora</th><th>Sobra</th></tr>${sums.map((s, i) => `<tr><td>${MES[i].slice(0, 3)}</td><td>${money(s.entrou)}</td><td>${money(s.saiu)}</td><td>${money(s.marcado)}</td><td><b>${money(s.sobra)}</b></td></tr>`).join('')}</table></div><div class="small">Sobra = saldo do último lançamento do mês menos o do primeiro.</div>`);
   return h;
 }
 function listEditor(title, list, fields, label) {
@@ -886,6 +896,7 @@ const GUIA = [
   ['Desfazer', 'Depois de salvar, apagar ou mudar algo, toque em Desfazer na faixa que aparece embaixo. Ela fica alguns segundos.'],
   ['Do seu jeito', 'Em Ajustes, escolha tema, cor, tamanho da letra e o que aparece no Início.'],
   ['Cobrar pelo WhatsApp', 'Em Por Fora, toque em Enviar cobrança na pessoa. O texto sai pronto e você escolhe para quem mandar.'],
+  ['Sobra do mês', 'É o saldo do último dia com lançamento menos o saldo do primeiro, como aparece no Fluxo diário.'],
   ['PC e celular', 'Em Ajustes, toque em Entrar com Google nos dois aparelhos e use a mesma senha do app. Os lançamentos passam de um para o outro sozinhos quando há internet. O backup em arquivo continua valendo como cópia extra.']];
 const vAprender = () => '<h1>Aprender</h1>' + GUIA.map(([t, x]) => `<details class="box"><summary><b>${t}</b></summary><p>${x.replace(/\n/g, '<br>')}</p></details>`).join('');
 function tour() {
@@ -1056,6 +1067,11 @@ document.addEventListener('focusout', e => {
   el.dispatchEvent(new Event('input', { bubbles: true }));
 });
 let atalho = new URLSearchParams(location.search).get('ir');
+// lançamento com dia anterior ao último saldo salvo não muda o saldo: avisa
+function avisaAntigo(date) {
+  const s = lastSnap(db, today());
+  if (s && date < s.date) alert(`Lançado. Atenção: você salvou o saldo em ${br(s.date)}, depois desse dia. Por isso o saldo de hoje não muda. Se esse valor ainda não estava no saldo salvo, mude o dia do lançamento.`);
+}
 function boot() { if (locked) return; if (atalho && PAGES.some(p => p[0] === atalho)) { tab = atalho; atalho = null; } if (applyDue(db)) save(); render(); if (!db.prefs.tour) tour(); window.onOpen?.(); }
 const idle = ms => !locked && Date.now() - seen > ms;
 const limite = () => (db.prefs.lock === 10 ? 10 : 5) * 60000;
