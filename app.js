@@ -261,6 +261,7 @@ function editExpense(e) {
       : [{ k: 'accountId', label: 'Conta', type: 'select', value: e.accountId, options: opts(db.accounts) }])
   ], o => {
     if (!need(o.value > 0, 'Digite o valor.') || !need(o.date, 'Escolha o dia.')) return false;
+    if (o.cat === 'Por Fora' && !need(o.personId, 'Escolha quem vai te pagar.')) return false;
     if (locked && (o.value !== e.value || o.date !== e.date || (e.method === 'Crédito' && (o.n !== e.n || o.cardId !== e.cardId)))) {
       alert('Já existe parcela paga. Só dá para mudar descrição, categoria e pessoa.'); return false;
     }
@@ -375,7 +376,7 @@ function vCartoes() {
     const tot = comLim.reduce((s, c) => s + c.limit, 0), us = comLim.reduce((s, c) => s + limitUsed(db, c.id, today(), all), 0);
     h += box(`<div class="row"><span><b>Limite disponível</b><br><span class="small">${comLim.length} ${comLim.length > 1 ? 'cartões' : 'cartão'} com limite</span></span><b class="big-lim ${tot - us < 0 ? 'neg' : 'pos'}">${brl(tot - us)}</b></div>${bar(us, tot, 'Usado ' + brl(us) + ' de ' + brl(tot))}`);
   }
-  h += btn('Ver todas as faturas do mês', () => verFaturas(''), 'pri') + btn('Conferir limite com o banco', () => go('conferir'), 'add');
+  h += btn('Ver todas as faturas do mês', () => verFaturas(''), 'pri') + btn('Conferir limite com o banco', () => go('conferir'), 'add') + btn('Compras parceladas', () => go('parcelas'), 'add');
   h += db.cards.filter(c => !c.off).map(c => {
     const next = all.find(i => i.cardId === c.id && i.open);
     const used = limitUsed(db, c.id, today(), all), livre = c.limit - used;
@@ -446,6 +447,32 @@ document.addEventListener('input', e => {
   $('#res_' + id).innerHTML = resultadoBanco(c);
 });
 document.addEventListener('change', e => { if (e.target.dataset.bank !== undefined) save(); });
+
+/* ---------- Compras parceladas ---------- */
+let quitadas = false;
+function parcelasDe(e, all = invoices(db)) {
+  return all.flatMap(i => i.items.filter(c => c.key.startsWith(e.id + ':')).map(c => ({ ...c, due: i.due }))).sort((a, b) => +a.key.split(':').pop() - +b.key.split(':').pop());
+}
+function verParcelas(e) {
+  const d = $('#dlg'), l = parcelasDe(e);
+  d.innerHTML = `<h2 style="margin-top:0">${esc(e.desc || e.cat)}</h2><div class="small">${brl(e.value)} em ${e.n}x · ${esc(nameOf(db.cards, e.cardId))} · compra em ${br(e.date)}${e.personId ? ' · ' + esc(nameOf(db.people, e.personId)) + ' paga' : ''}</div>`
+    + l.map(c => row(`${c.part} · fatura ${br(c.due)}<br><span class="small">${c.paid ? '✓ Fatura paga' : 'Em aberto'}${c.personId || c.cat === 'Por Fora' ? (got(c.key) >= c.v ? ' · já recebido' : got(c.key) ? ' · recebido ' + brl(got(c.key)) : ' · a receber') : ''}</span>`, `<b>${brl(c.v)}</b>`)).join('')
+    + btn('Editar compra', () => { d.close(); editExpense(e); }, 'pri') + btn('Fechar', () => d.close(), 'add');
+  d.showModal();
+}
+function vParcelas() {
+  const all = invoices(db);
+  const compras = db.expenses.filter(e => e.method === 'Crédito' && e.n > 1 && !e.refund).map(e => {
+    const l = parcelasDe(e, all), pagas = l.filter(c => c.paid), falta = l.filter(c => !c.paid).reduce((s, c) => s + c.v, 0);
+    return { e, l, pagas: pagas.length, falta };
+  }).sort((a, b) => b.e.date.localeCompare(a.e.date));
+  const abertas = compras.filter(x => x.falta > 0), lista = quitadas ? compras.filter(x => x.falta <= 0) : abertas;
+  let h = '<h1>Compras parceladas</h1>' + box(row('<b>Ainda falta pagar</b>', `<b class="big-lim">${brl(abertas.reduce((s, x) => s + x.falta, 0))}</b>`) + `<div class="small">${abertas.length} ${abertas.length === 1 ? 'compra em andamento' : 'compras em andamento'}</div>`);
+  h += chips([['a', 'Em andamento'], ['q', 'Quitadas']], quitadas ? 'q' : 'a', v => quitadas = v === 'q');
+  h += lista.map(({ e, l, pagas, falta }) => box(`${row(`<b>${esc(e.desc || e.cat)}</b><br><span class="small">${esc(nameOf(db.cards, e.cardId))} · ${dm(e.date)}${e.personId ? ' · ' + esc(nameOf(db.people, e.personId)) + ' paga' : ''}</span>`, `<b>${brl(e.value)}</b><br><span class="small">${e.n}x de ${brl(l.length ? l[l.length - 1].v : 0)}</span>`)}${bar(pagas, l.length, `${pagas} de ${l.length} pagas · falta ${brl(falta)}`, true)}<div class="acts">${btn('Ver parcelas', () => verParcelas(e))}${btn('Editar', () => editExpense(e))}</div>`)).join('')
+    || box(quitadas ? 'Nenhuma compra quitada ainda.' : 'Nenhuma compra parcelada em andamento. Lance uma despesa no crédito com 2 parcelas ou mais.');
+  return h;
+}
 
 /* ---------- Receitas ---------- */
 function editIncome(i) {
@@ -597,15 +624,23 @@ function receive(items, name, sugerido) {
     });
   });
 }
+function definirQuem(itens) {
+  const ids = new Set(itens.map(o => db.expenses.find(e => o.key === e.id || o.key.startsWith(e.id + ':'))).filter(Boolean).map(e => e.id));
+  form('Quem paga estes?', [{ k: 'p', label: `${ids.size} lançamentos sem nome`, type: 'select', options: opts(db.people) }], o => {
+    if (!need(o.p, 'Escolha a pessoa.') || !sure(`Passar os ${ids.size} lançamentos para ${nameOf(db.people, o.p)}?`)) return false;
+    db.expenses.forEach(e => { if (ids.has(e.id)) e.personId = o.p; });
+    db.paid.forEach(p => p.items.forEach(i => { if (ids.has(moveKey(i))) i.personId = o.p; }));
+  });
+}
 function vFora() {
   const owed = [];
   invoices(db).forEach(i => i.items.forEach(c => { if (c.personId || c.cat === 'Por Fora') owed.push({ ...c, date: i.due }); }));
   db.expenses.filter(e => e.method !== 'Crédito' && (e.personId || e.cat === 'Por Fora')).forEach(e => owed.push({ key: e.id, v: e.value, desc: e.desc || e.cat, personId: e.personId, date: e.date, part: '' }));
-  owed.splice(0, owed.length, ...netRefunds(owed).filter(o => o.v > 0 || got(o.key) > 0));
+  owed.splice(0, owed.length, ...netRefunds(owed).filter(o => o.date >= foraDesde(db) && (o.v > 0 || got(o.key) > 0)));
   owed.sort((a, b) => a.date.localeCompare(b.date));
   const limit = dayIn(month, 31);
   const aberto = o => o.v - got(o.key), soma = l => l.reduce((s, o) => s + Math.max(0, aberto(o)), 0);
-  let h = '<h1>Por Fora</h1>' + box(row('<b>Falta te pagarem, no total</b>', `<b class="big-lim">${brl(soma(owed))}</b>`) + '<div class="small">Inclui as parcelas dos próximos meses.</div>') + monthNav() + '<div class="small">A lista mostra o que está pendente até o fim do mês escolhido.</div>';
+  let h = '<h1>Por Fora</h1>' + box(row('<b>Falta te pagarem, no total</b>', `<b class="big-lim">${brl(soma(owed))}</b>`) + `<div class="small">Conta o que vence de ${br(foraDesde(db))} em diante, incluindo os próximos meses.</div>` + btn('Mudar a data inicial', () => form('Contar Por Fora a partir de', [{ k: 'd', label: 'Data inicial', type: 'date', value: foraDesde(db) }], o => { if (!need(o.d, 'Escolha a data.')) return false; db.foraDesde = o.d; }), 'link')) + monthNav() + '<div class="small">A lista mostra o que está pendente até o fim do mês escolhido.</div>';
   const people = [...db.people, ...(owed.some(o => !o.personId && aberto(o) > 0) ? [{ id: '', name: 'A definir' }] : [])];
   h += people.map(p => {
     const open = o => o.v - got(o.key);
@@ -623,6 +658,7 @@ function vFora() {
     return box(cabeca + (list.length ? '<h3>Parcelas até este mês</h3>' : '') + list.map(o => `<div class="row"><span>${dm(o.date)} ${esc(o.desc)} ${o.part}<br><span class="small">${brl(o.v)}${got(o.key) && open(o) > 0 ? ' · pagou ' + brl(got(o.key)) + ', falta ' + brl(open(o)) : ''}</span></span>${open(o) <= 0
       ? btn('Recebido ✓', () => { if (sure('Voltar para pendente?')) { gotKeys(o.key).forEach(k => delete db.received[k]); commit(); } })
       : btn('Recebi', () => receive([o], p.name))}${db.expenses.some(e => o.key === e.id || o.key.startsWith(e.id + ':')) ? btn('Editar', () => editExpense(db.expenses.find(e => o.key === e.id || o.key.startsWith(e.id + ':')))) : ''}</div>`).join('') +
+      (!p.id && falta && db.people.length ? btn('Definir quem paga estes', () => definirQuem(todos), 'add') : '') +
       (p.id ? `<div class="acts">${btn('+ Lançar', () => { exp = newExp(); exp.cat = 'Por Fora'; exp.personId = p.id; tab = 'lancar'; render(); })}${btn('Editar nome', () => editPerson(p))}${btn('Remover', () => { editPerson(p); $('#rm').click(); })}</div>` : ''));
   }).join('');
   return h + btn('+ Nova pessoa', () => editPerson(), 'add');
@@ -694,7 +730,7 @@ function vInicio() {
   let h = `<div class="top"><div><h1>${hora < 12 ? 'Bom dia' : hora < 18 ? 'Boa tarde' : 'Boa noite'}</h1><div class="small">${mesNome(ym)}${window.cloudShort ? cloudShort() : ''}</div></div><div class="tools">${btn(svg(db.prefs.hide ? 'fechado' : 'olho'), () => { db.prefs.hide = !db.prefs.hide; commit(); }, 'round')}${btn(svg('cadeado'), lockScreen, 'round')}</div></div><div class="grid">`;
   h += `<div class="hero wide">Saldo hoje<b class="big">${brl(saldo)}</b><span class="soft">Fim de ${mes}: ${brl(fim)}</span><div class="quick">${[['lancar', 'Despesa'], ['receitas', 'Receita'], ['saldo', 'Saldo'], ['cartoes', 'Cartões']].map(([id, t]) => btn(svg(id) + `<span>${t}</span>`, () => go(id))).join('')}</div></div>`;
   if (neg) h += `<div class="box alert wide"><b>Atenção:</b> o saldo fica negativo em ${br(neg.date)} (${brl(neg.v)}). ${link('Ver o calendário', () => { month = neg.date.slice(0, 7); calDay = neg.date; go('calendario'); })}</div>`;
-  h += `<div class="kpis wide">${[['Entra no mês', s.entrou, 'pos'], ['Sai no mês', s.saiu, ''], ['Falta te pagarem', s.fora.reduce((t, f) => t + Math.max(0, f.v - got(f.key)), 0), ''], ['Sobra', s.sobra, s.sobra < 0 ? 'neg' : 'pos']].map(([t, v, c]) => `<div class="box"><span class="small">${t}</span><b class="${c}">${brl(v)}</b></div>`).join('')}</div>`;
+  h += `<div class="kpis wide">${[['Entra no mês', s.entrou, 'pos'], ['Sai no mês', s.saiu, ''], ['Falta te pagarem', s.fora.filter(f => f.date >= foraDesde(db)).reduce((t, f) => t + Math.max(0, f.v - got(f.key)), 0), ''], ['Sobra', s.sobra, s.sobra < 0 ? 'neg' : 'pos']].map(([t, v, c]) => `<div class="box"><span class="small">${t}</span><b class="${c}">${brl(v)}</b></div>`).join('')}</div>`;
   const pct = s.entrou ? Math.round(Math.max(0, s.saiu - s.marcado) / s.entrou * 100) : 0;
   h += box(head('Como está o mês') + (s.entrou ? `<p class="lead">De cada R$ 100 que entram, <b>R$ ${pct}</b> são gastos seus.</p>${bar(Math.max(0, s.saiu - s.marcado), s.entrou, pct <= 70 ? 'Folga boa' : pct <= 100 ? 'Atenção: pouca folga' : 'Gastando mais do que entra')}` : '<p class="lead">Nenhuma entrada lançada neste mês.</p>') + (db.meta ? `<div class="small">${s.sobra >= db.meta ? '✓ Meta de sobra atingida' : 'Faltam ' + brl(db.meta - s.sobra) + ' para a meta de sobra'}</div>` : ''));
   h += box(head('Próximos 15 dias', link('Calendário', () => go('calendario'))) + (up.map(e => `<div class="row"><span class="date"><b>${e.date.slice(8)}</b>${MES[+e.date.slice(5, 7) - 1].slice(0, 3)}</span><span>${esc(e.desc)}</span><span>${brl(-e.v)}</span></div>`).join('') || '<div class="small">Nada a pagar.</div>') + (best ? `<div class="best"><span>Para comprar hoje use o <b>${esc(best.c.name)}</b>: só paga em ${br(best.due)}.</span></div>` : '') + btn('Me avisar um dia antes (calendário)', exportIcs, 'add'));
@@ -821,7 +857,7 @@ function tour() {
 }
 
 /* ---------- Menu e Ajustes ---------- */
-const GRUPOS = [['Dia a dia', ['lancar', 'receitas', 'saldo', 'cartoes', 'conferir', 'extrato', 'fixas']], ['Planejar', ['calendario', 'planejar', 'fora']], ['Análises', ['inicio', 'resumo', 'fluxo', 'ano']], ['App', ['aprender', 'ajustes']]];
+const GRUPOS = [['Dia a dia', ['lancar', 'receitas', 'saldo', 'cartoes', 'parcelas', 'conferir', 'extrato', 'fixas']], ['Planejar', ['calendario', 'planejar', 'fora']], ['Análises', ['inicio', 'resumo', 'fluxo', 'ano']], ['App', ['aprender', 'ajustes']]];
 function vMenu() {
   return '<h1>Menu</h1>' + GRUPOS.map(([g, ids]) => `<h2>${g}</h2><div class="menu">` + ids.map(id => btn(svg(id) + PAGES.find(p => p[0] === id)[1], () => go(id))).join('') + '</div>').join('') + btn(svg('cadeado') + ' Bloquear o app', lockScreen, 'add lockbtn');
 }
@@ -884,12 +920,12 @@ function valid(o) {
 }
 
 /* ---------- base ---------- */
-const ICONS = { conferir: 'M4 6h16v12H4zM4 10h16M8 15l2 2 4-4', cadeado: 'M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3', olho: 'M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6', fechado: 'M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6zM4 20L20 4', inicio: 'M4 11l8-7 8 7M6 10v10h12V10', extrato: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', lancar: 'M12 5v14M5 12h14', cartoes: 'M3 6h18v12H3zM3 10h18', receitas: 'M12 3v12M7 10l5 5 5-5M4 20h16',
+const ICONS = { parcelas: 'M4 6h16M4 12h11M4 18h6', conferir: 'M4 6h16v12H4zM4 10h16M8 15l2 2 4-4', cadeado: 'M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3', olho: 'M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6', fechado: 'M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6zM4 20L20 4', inicio: 'M4 11l8-7 8 7M6 10v10h12V10', extrato: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', lancar: 'M12 5v14M5 12h14', cartoes: 'M3 6h18v12H3zM3 10h18', receitas: 'M12 3v12M7 10l5 5 5-5M4 20h16',
   saldo: 'M4 7h15v12H4zM4 7l11-3v3M15 13h1', fixas: 'M5 5h14v15H5zM5 10h14M8 3v4M16 3v4', resumo: 'M5 20v-7M12 20V4M19 20v-11', menu: 'M4 7h16M4 12h16M4 17h16',
   calendario: 'M5 5h14v15H5zM5 10h14M9 14h.01M15 14h.01', planejar: 'M12 3a9 9 0 1 0 9 9M12 7a5 5 0 1 0 5 5M12 12l7-7', fora: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6M3 20c0-4 3-6 6-6s6 2 6 6M17 8v6M14 11h6',
   fluxo: 'M4 5h16v14H4zM4 10h16M10 5v14', ano: 'M4 19l5-6 4 3 7-9', aprender: 'M12 6c-3-2-6-2-8-1v13c2-1 5-1 8 1 3-2 6-2 8-1V5c-2-1-5-1-8 1zM12 6v13', ajustes: 'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4' };
 const svg = id => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[id]}"/></svg>`;
-const PAGES = [['inicio', 'Início', vInicio], ['extrato', 'Extrato', vExtrato], ['lancar', 'Despesa', vLancar], ['receitas', 'Receita', vReceitas], ['cartoes', 'Cartões', vCartoes], ['fatura', 'Faturas', vFatura], ['conferir', 'Conferir limite', vConferir], ['saldo', 'Saldo', vSaldo], ['fixas', 'Fixas', vFixas],
+const PAGES = [['inicio', 'Início', vInicio], ['extrato', 'Extrato', vExtrato], ['lancar', 'Despesa', vLancar], ['receitas', 'Receita', vReceitas], ['cartoes', 'Cartões', vCartoes], ['fatura', 'Faturas', vFatura], ['parcelas', 'Parceladas', vParcelas], ['conferir', 'Conferir limite', vConferir], ['saldo', 'Saldo', vSaldo], ['fixas', 'Fixas', vFixas],
   ['calendario', 'Calendário', vCalendario], ['planejar', 'Planejar', vPlanejar], ['resumo', 'Resumo', vResumo], ['fora', 'Por Fora', vFora], ['fluxo', 'Fluxo diário', vFluxo], ['ano', 'Ano', vAno], ['aprender', 'Aprender', vAprender], ['ajustes', 'Ajustes', vAjustes], ['menu', 'Menu', vMenu]];
 const PHONE = ['inicio', 'extrato', 'lancar', 'cartoes', 'menu'];
 function render() {

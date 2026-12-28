@@ -187,6 +187,7 @@ function balance(db, date, accountId, ev = events(db), now = today()) {
   return b;
 }
 /* abate o estorno do que a pessoa devia pela compra original */
+const foraDesde = db => db.foraDesde || '2026-12-28'; // o que venceu antes não conta como pendente
 function netRefunds(list) {
   const out = list.filter(x => !x.ref).map(x => ({ ...x }));
   list.filter(x => x.ref).forEach(r => { const o = out.find(x => x.key === r.ref); if (o) o.v = Math.max(0, o.v + r.v); });
@@ -202,8 +203,8 @@ function monthSummary(db, ym, unmarked = {}) {
     const v = fixedValue(f, ym) || 0; if (f.mode === 'receita') entrou += v; else saiu += v;
   });
   const fora = [];
-  invoices(db).filter(i => i.due.slice(0, 7) === ym).forEach(i => i.items.forEach(c => { if (c.personId || c.cat === 'Por Fora') fora.push({ key: c.key, v: c.v, desc: c.desc, personId: c.personId, part: c.part }); }));
-  db.expenses.filter(e => e.method !== 'Crédito' && e.date.slice(0, 7) === ym && (e.personId || e.cat === 'Por Fora')).forEach(e => fora.push({ key: e.id, v: e.value, desc: e.desc || e.cat, personId: e.personId, part: '' }));
+  invoices(db).filter(i => i.due.slice(0, 7) === ym).forEach(i => i.items.forEach(c => { if (c.personId || c.cat === 'Por Fora') fora.push({ date: i.due, key: c.key, v: c.v, desc: c.desc, personId: c.personId, part: c.part }); }));
+  db.expenses.filter(e => e.method !== 'Crédito' && e.date.slice(0, 7) === ym && (e.personId || e.cat === 'Por Fora')).forEach(e => fora.push({ date: e.date, key: e.id, v: e.value, desc: e.desc || e.cat, personId: e.personId, part: '' }));
   // estornos de outros meses também abatem a compra original
   const est = invoices(db).flatMap(i => i.items).filter(c => c.ref);
   const liquido = netRefunds([...fora.filter(f => !est.some(r => r.key === f.key)), ...est]).filter(f => f.v > 0);
@@ -240,7 +241,9 @@ function merge3(base, mine, theirs) {
     const items = p.items.filter(i => !seen.has(i.key)); items.forEach(i => seen.add(i.key));
     return items.length === p.items.length ? p : { ...p, items };
   }).filter(p => p.items.length);
+  const desde = pick(b.foraDesde, mine.foraDesde, theirs.foraDesde);
+  if (desde) out.foraDesde = desde; else delete out.foraDesde;
   out.prefs = mine.prefs;
   return out;
 }
-if (typeof module !== 'undefined') module.exports = { netRefunds, pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
+if (typeof module !== 'undefined') module.exports = { foraDesde, netRefunds, pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
