@@ -182,13 +182,22 @@ function parcHtml() {
   const first = invoiceDue(card, exp.date);
   return box(split(total, n).map((v, i) => row(`${i + 1}/${n} · fatura ${br(i ? dayIn(addM(first.slice(0, 7), i), card.due) : first)}`, brl(v))).join(''));
 }
+function recentes() {
+  const seen = new Set();
+  return [...db.expenses].sort((a, b) => b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0)).filter(e => { const k = (e.desc || '').trim().toLowerCase(); if (!k || seen.has(k)) return false; seen.add(k); return true; }).slice(0, 6);
+}
+function repetir(e) {
+  exp = { ...newExp(), value: money(e.value), desc: e.desc, cat: db.cats.includes(e.cat) ? e.cat : 'Geral', method: e.method, cardId: e.cardId || '', accountId: e.accountId || '', n: e.n || 1, personId: e.personId || '' };
+  render(); scrollTo(0, 0); toast('Confira e toque em Lançar');
+}
 function vLancar() {
   const ranked = exp.date ? bestCards(db, exp.date) : [];
   if (!ranked.some(r => r.c.id === exp.cardId)) exp.cardId = ranked.length ? ranked[0].c.id : '';
   const accs = opts(db.accounts);
   if (!accs.some(a => a[0] === exp.accountId)) exp.accountId = accs.length ? accs[0][0] : '';
   const card = by(db.cards, exp.cardId);
-  let h = `<h1>Nova despesa</h1><div class="hero">
+  const rec = recentes();
+  let h = `<h1>Nova despesa</h1>${rec.length ? `<div class="repeat" aria-label="Repetir um recente">${rec.map(e => btn(`${esc(e.desc)}<small>${brl(e.value)}</small>`, () => repetir(e))).join('')}</div>` : ''}<div class="hero">
     <label for="v" style="margin-top:0">Valor (R$)</label><input id="v" inputmode="decimal" placeholder="0,00" value="${esc(exp.value)}" data-m="exp.value">
     <label for="dt">Dia</label><input id="dt" type="date" value="${exp.date}" data-m="exp.date" data-r></div>
     <label for="ds">Descrição</label><input id="ds" value="${esc(exp.desc)}" data-m="exp.desc">
@@ -538,7 +547,7 @@ function vInicio() {
   h += `<div class="kpis wide">${[['Entra no mês', s.entrou, 'pos'], ['Sai no mês', s.saiu, ''], ['Falta te pagarem', s.fora.reduce((t, f) => t + Math.max(0, f.v - got(f.key)), 0), ''], ['Sobra', s.sobra, s.sobra < 0 ? 'neg' : 'pos']].map(([t, v, c]) => `<div class="box"><span class="small">${t}</span><b class="${c}">${brl(v)}</b></div>`).join('')}</div>`;
   const pct = s.entrou ? Math.round(Math.max(0, s.saiu - s.marcado) / s.entrou * 100) : 0;
   h += box(head('Como está o mês') + (s.entrou ? `<p class="lead">De cada R$ 100 que entram, <b>R$ ${pct}</b> são gastos seus.</p>${bar(Math.max(0, s.saiu - s.marcado), s.entrou, pct <= 70 ? 'Folga boa' : pct <= 100 ? 'Atenção: pouca folga' : 'Gastando mais do que entra')}` : '<p class="lead">Nenhuma entrada lançada neste mês.</p>') + (db.meta ? `<div class="small">${s.sobra >= db.meta ? '✓ Meta de sobra atingida' : 'Faltam ' + brl(db.meta - s.sobra) + ' para a meta de sobra'}</div>` : ''));
-  h += box(head('Próximos 15 dias', link('Calendário', () => go('calendario'))) + (up.map(e => `<div class="row"><span class="date"><b>${e.date.slice(8)}</b>${MES[+e.date.slice(5, 7) - 1].slice(0, 3)}</span><span>${esc(e.desc)}</span><span>${brl(-e.v)}</span></div>`).join('') || '<div class="small">Nada a pagar.</div>') + (best ? `<div class="best"><span>Para comprar hoje use o <b>${esc(best.c.name)}</b>: só paga em ${br(best.due)}.</span></div>` : ''));
+  h += box(head('Próximos 15 dias', link('Calendário', () => go('calendario'))) + (up.map(e => `<div class="row"><span class="date"><b>${e.date.slice(8)}</b>${MES[+e.date.slice(5, 7) - 1].slice(0, 3)}</span><span>${esc(e.desc)}</span><span>${brl(-e.v)}</span></div>`).join('') || '<div class="small">Nada a pagar.</div>') + (best ? `<div class="best"><span>Para comprar hoje use o <b>${esc(best.c.name)}</b>: só paga em ${br(best.due)}.</span></div>` : '') + btn('Me avisar um dia antes (calendário)', exportIcs, 'add'));
   const months = Array.from({ length: 6 }, (_, i) => { const m = addM(ym, i), x = monthSummary(db, m); return { l: MES[+m.slice(5) - 1].slice(0, 3), in: x.entrou, out: x.saiu, v: balance(db, dayIn(m, 31), null, ev) }; });
   h += box(head('Saldo previsto', link('Ano', () => go('ano'))) + lineChart(months) + '<div class="small">Considera só o que já está lançado.</div>');
   h += box(head('Entra x Sai') + chart(months));
@@ -546,7 +555,7 @@ function vInicio() {
   h += box(head('Para onde vai o dinheiro', link('Extrato', () => go('extrato'))) + donut(cat));
   const all = invoices(db), cards = db.cards.filter(c => !c.off).map(c => ({ c, n: all.find(i => i.cardId === c.id && i.open) })).filter(x => x.n);
   h += box(head('Próximas faturas', link('Cartões', () => go('cartoes'))) + (cards.map(({ c, n }) => `<div class="row">${icon(c)}<span><b>${esc(c.name)}</b><br><span class="small">vence ${br(n.due)}</span></span><span>${brl(n.open)}</span></div>`).join('') || '<div class="small">Nenhuma fatura em aberto.</div>'));
-  const steps = [...(window.cloudBox ? [['Entrar com Google para sincronizar', cloudOn(), () => go('ajustes')]] : []), ['Fazer um backup', !!db.prefs.backup && diffDays(db.prefs.backup, now) <= 15, exportFile], ['Salvar o saldo desta semana', Object.keys(db.snaps).some(d => diffDays(d, now) <= 7), () => go('saldo')], ['Criar um objetivo', db.goals.length > 0, () => go('planejar')], ['Definir um limite de gasto', Object.keys(db.limits).length > 0, () => go('planejar')]];
+  const steps = [...(window.cloudBox ? [['Entrar com Google para sincronizar', cloudOn(), () => go('ajustes')]] : []), ['Fazer um backup', !!db.prefs.backup && diffDays(db.prefs.backup, now) <= 15, () => go('ajustes')], ['Salvar o saldo desta semana', Object.keys(db.snaps).some(d => diffDays(d, now) <= 7), () => go('saldo')], ['Criar um objetivo', db.goals.length > 0, () => go('planejar')], ['Definir um limite de gasto', Object.keys(db.limits).length > 0, () => go('planejar')]];
   const done = steps.filter(x => x[1]).length;
   if (done < steps.length) h += box(head('Seus próximos passos') + bar(done, steps.length, `${done} de ${steps.length} feitos`) + steps.map(([t, ok, fn]) => ok ? `<div class="step ok">✓ ${t}</div>` : btn(`○ ${t}`, fn, 'step')).join(''));
   if (db.goals.length) h += box(head('Objetivos', link('Planejar', () => go('planejar'))) + db.goals.map(g => `<b>${esc(g.name)}</b>${bar(g.saved, g.target, brl(g.saved) + ' de ' + brl(g.target))}`).join(''));
@@ -643,6 +652,8 @@ const GUIA = [
   ['Meu primeiro dia', '1. Em Saldo, digite quanto há em cada conta e salve.\n2. Em Cartões, confira vencimento, melhor dia e limite.\n3. Em Fixas, cadastre salário e contas de todo mês.\n4. Faça um backup em Ajustes.'],
   ['Rotina de 1 minuto', 'Gastou, toque no botão + e lance. Uma vez por semana, confira o saldo no banco e salve em Saldo.'],
   ['Melhor dia de compra', 'É quando a fatura do mês já fechou. Comprando a partir dele, o pagamento fica para a fatura seguinte. O app já sugere o cartão que te dá mais prazo.'],
+  ['Repetir um gasto', 'Na tela de despesa, toque em um dos recentes no topo. Os campos se preenchem com a data de hoje; confira e toque em Lançar.'],
+  ['Aviso de vencimento', 'No Início, toque em Me avisar um dia antes e abra o arquivo com o calendário do celular. Repita quando as faturas mudarem.'],
   ['Parcelado', 'Informe o valor total e o número de parcelas. Cada parcela cai na fatura do seu mês.'],
   ['Por Fora', 'É compra sua no cartão que outra pessoa paga. Escolha a pessoa e, quando ela pagar, toque em Recebi um pagamento e digite quanto foi, mesmo que seja só uma parte. Não lance também como Receita.'],
   ['Saldo previsto', 'É o último saldo que você salvou, mais o que vai entrar, menos o que vai sair. Só é certo se as entradas e contas futuras estiverem lançadas.'],
@@ -666,7 +677,7 @@ function vMenu() {
 }
 function vAjustes() {
   let h = '<h1>Ajustes</h1><div class="grid">';
-  h += box('<h2>Backup</h2><div class="small">Leva tudo para outro aparelho. Importar substitui o que está neste. Guarde o arquivo em local privado.</div>' + btn('Exportar backup', exportFile, 'pri') + '<label for="imp">Importar backup ou dados iniciais</label><input type="file" id="imp">');
+  h += box('<h2>Backup</h2><div class="small">Importar substitui o que está neste aparelho. O backup com senha só abre com a senha de quando foi criado. Se esquecer a senha, só o backup sem senha recupera.</div>' + btn('Exportar backup com senha', exportProtegido, 'pri') + btn('Exportar sem senha', exportAberto, 'add') + '<label for="imp">Importar backup ou dados iniciais</label><input type="file" id="imp">');
   h += box('<h2>Segurança</h2><div class="small">O app bloqueia toda vez que você sai dele e depois de 5 minutos parado.</div>' + (bio() ? btn('Desativar digital', () => { localStorage.removeItem(BIO); render(); }, 'add') : window.PublicKeyCredential ? btn('Ativar digital', enableBio, 'add') : '') + btn('Trocar senha', changePassword, 'add') + btn('Bloquear agora', lockScreen, 'add'));
   if (window.cloudBox) h += cloudBox();
   h += box('<h2>Aparência</h2>' + btn(db.prefs.dark ? 'Usar tema claro' : 'Usar tema escuro', () => { db.prefs.dark = !db.prefs.dark; commit(); }, 'add') + btn(db.prefs.hide ? 'Mostrar valores' : 'Ocultar valores', () => { db.prefs.hide = !db.prefs.hide; commit(); }, 'add') + btn('Rever apresentação', tour, 'add'));
@@ -680,11 +691,39 @@ function vAjustes() {
   return h + '</div>';
 }
 function exportFile() {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(db)], { type: 'application/json' }));
-  a.download = `financeiro-backup-${today()}.json`; a.click();
+  download(`financeiro-backup-${today()}-protegido.json`, localStorage.getItem(KEY), 'application/json');
   db.prefs.backup = today(); commit();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+function exportAberto() {
+  if (!sure('Este arquivo pode ser lido por qualquer pessoa. Guarde em local seguro. Continuar?')) return;
+  download(`financeiro-backup-${today()}-sem-senha.json`, JSON.stringify(db), 'application/json');
+  db.prefs.backup = today(); commit();
+}
+async function exportProtegido() { await save(); exportFile(); }
+function importar(o) {
+  if (!valid(o)) return alert('Este arquivo não é um backup válido.');
+  if (o.merge) {
+    if (!confirm('Juntar este arquivo ao que já está no app? Nada será apagado.')) return;
+    merge(db, o);
+  } else {
+    if (!confirm('Substituir tudo que está neste aparelho por este arquivo?' + (window.cloudOn?.() ? ' Como você está com a conta Google, a troca vale também para o outro aparelho.' : ''))) return;
+    db = Object.assign(blank(), o);
+  }
+  db.prefs.tour = true; applyDue(db); commit(); toast('Dados importados');
+}
+/* backup protegido: tenta a senha atual; se for de outra senha, pergunta */
+async function abrirBackup(o) {
+  const tentar = async pass => JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, await makeKey(pass, unb64(o.salt)), unb64(o.data))));
+  try { return importar(await tentar(secret)); } catch (e) { }
+  const d = $('#dlg');
+  d.innerHTML = `<form><h2 style="margin-top:0">Senha do backup</h2><p class="small">Digite a senha que o app tinha quando este arquivo foi criado.</p><input id="c0" type="password" aria-label="Senha do backup" autocomplete="off" required><button class="pri">Abrir</button><div class="acts"><button type="button" id="no">Cancelar</button></div></form>`;
+  d.querySelector('#no').onclick = () => d.close();
+  d.querySelector('form').onsubmit = async e => {
+    e.preventDefault();
+    let data; try { data = await tentar(d.querySelector('#c0').value); } catch (x) { return alert('Senha incorreta ou arquivo danificado.'); }
+    d.close(); importar(data);
+  };
+  d.showModal();
 }
 function valid(o) {
   const b = blank();
@@ -723,15 +762,8 @@ document.addEventListener('change', e => {
   if (t.dataset.fora !== undefined) { unmarked[t.dataset.fora] = !t.checked; render(); }
   else if (t.id === 'imp' && t.files[0]) t.files[0].text().then(txt => {
     let o; try { o = JSON.parse(txt); } catch (x) { o = null; }
-    if (!valid(o)) return alert('Este arquivo não é um backup válido.');
-    if (o.merge) {
-      if (!confirm('Juntar este arquivo ao que já está no app? Nada será apagado.')) return;
-      merge(db, o);
-    } else {
-      if (!confirm('Substituir tudo que está neste aparelho por este arquivo?' + (window.cloudOn?.() ? ' Como você está com a conta Google, a troca vale também para o outro aparelho.' : ''))) return;
-      db = Object.assign(blank(), o);
-    }
-    db.prefs.tour = true; applyDue(db); commit(); toast('Dados importados');
+    if (o && o.enc === 1) abrirBackup(o); else importar(o);
+    t.value = '';
   });
   else if (t.id === 'ft') { ftype = t.value; render(); }
   else if (t.id === 'fc') { fcat = t.value; render(); }
