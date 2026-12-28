@@ -327,7 +327,7 @@ function vCartoes() {
     const tot = comLim.reduce((s, c) => s + c.limit, 0), us = comLim.reduce((s, c) => s + limitUsed(db, c.id, today(), all), 0);
     h += box(`<div class="row"><span><b>Limite disponível</b><br><span class="small">${comLim.length} ${comLim.length > 1 ? 'cartões' : 'cartão'} com limite</span></span><b class="big-lim ${tot - us < 0 ? 'neg' : 'pos'}">${brl(tot - us)}</b></div>${bar(us, tot, 'Usado ' + brl(us) + ' de ' + brl(tot))}`);
   }
-  h += btn('Ver todas as faturas do mês', () => verFaturas(''), 'pri');
+  h += btn('Ver todas as faturas do mês', () => verFaturas(''), 'pri') + btn('Conferir limite com o banco', () => go('conferir'), 'add');
   h += db.cards.filter(c => !c.off).map(c => {
     const next = all.find(i => i.cardId === c.id && i.open);
     const used = limitUsed(db, c.id, today(), all), livre = c.limit - used;
@@ -373,6 +373,31 @@ function vFatura() {
   if (porMes.length) h += '<h2>Mês a mês (toque para abrir)</h2>' + porMes.map(([m, v]) => btn(`<span class="row"><span>${mesNome(m)}</span><b>${brl(v)}</b></span>`, () => { fmonth = m; render(); scrollTo(0, 0); }, m === fmonth ? 'add on-mes' : 'add')).join('');
   return h + btn('Voltar aos cartões', () => go('cartoes'), 'add');
 }
+
+/* ---------- Conferir limite com o banco ---------- */
+function resultadoBanco(c) {
+  if (c.bank == null) return '<div class="small">Digite o valor em uso que aparece no banco.</div>';
+  const app = limitUsed(db, c.id, today()), dif = c.bank - app;
+  if (!dif) return '<div class="best"><span><b class="pos">✓ Bateu com o banco.</b></span></div>';
+  if (dif < 0) return `<div class="best"><span>O app tem <b class="neg">${brl(-dif)} a mais</b> que o banco. Veja se há compra repetida ou fatura já paga sem marcar.</span></div>` + btn('Ver faturas', () => verFaturas(c.id), 'add');
+  return `<div class="best"><span>Falta adicionar no app: <b class="big-lim neg">${brl(dif)}</b></span></div>` + btn('Adicionar esse valor', () => {
+    exp = { ...newExp(), method: 'Crédito', cardId: c.id, value: money(dif), desc: 'Ajuste com o banco' }; go('lancar');
+  }, 'pri');
+}
+function vConferir() {
+  let h = '<h1>Conferir limite</h1>' + help('No app do banco, veja quanto do limite de cada cartão está em uso e digite aqui. O app compara com o que está lançado e mostra quanto falta. Ao adicionar, confira a data e as parcelas, porque elas definem em quais faturas o valor entra.') + '<div class="grid">';
+  h += db.cards.filter(c => !c.off).map(c => box(`<div class="row">${icon(c)}<span><b>${esc(c.name)}</b><br><span class="small">No app: ${brl(limitUsed(db, c.id, today()))} em uso${c.bankDate ? ' · conferido em ' + dm(c.bankDate) : ''}</span></span></div><label for="bk_${esc(c.id)}">Limite em uso no banco (R$)</label><input id="bk_${esc(c.id)}" inputmode="decimal" placeholder="0,00" value="${c.bank == null ? '' : money(c.bank)}" data-bank="${esc(c.id)}"><div id="res_${esc(c.id)}">${resultadoBanco(c)}</div>`)).join('');
+  return h + '</div>';
+}
+// atualiza só o resultado do cartão, sem redesenhar a tela (não fecha o teclado nem perde o toque)
+document.addEventListener('input', e => {
+  const id = e.target.dataset.bank; if (id === undefined) return;
+  const c = db.cards.find(x => String(x.id) === id), v = e.target.value.trim();
+  if ((v ? cents(v) : undefined) === c.bank) return; // nada mudou: não troca o botão no meio do toque
+  if (v) { c.bank = cents(v); c.bankDate = today(); } else { delete c.bank; delete c.bankDate; }
+  $('#res_' + id).innerHTML = resultadoBanco(c);
+});
+document.addEventListener('change', e => { if (e.target.dataset.bank !== undefined) save(); });
 
 /* ---------- Receitas ---------- */
 function editIncome(i) {
@@ -736,7 +761,7 @@ function tour() {
 }
 
 /* ---------- Menu e Ajustes ---------- */
-const GRUPOS = [['Dia a dia', ['lancar', 'receitas', 'saldo', 'cartoes', 'extrato', 'fixas']], ['Planejar', ['calendario', 'planejar', 'fora']], ['Análises', ['inicio', 'resumo', 'fluxo', 'ano']], ['App', ['aprender', 'ajustes']]];
+const GRUPOS = [['Dia a dia', ['lancar', 'receitas', 'saldo', 'cartoes', 'conferir', 'extrato', 'fixas']], ['Planejar', ['calendario', 'planejar', 'fora']], ['Análises', ['inicio', 'resumo', 'fluxo', 'ano']], ['App', ['aprender', 'ajustes']]];
 function vMenu() {
   return '<h1>Menu</h1>' + GRUPOS.map(([g, ids]) => `<h2>${g}</h2><div class="menu">` + ids.map(id => btn(svg(id) + PAGES.find(p => p[0] === id)[1], () => go(id))).join('') + '</div>').join('') + btn(svg('cadeado') + ' Bloquear o app', lockScreen, 'add lockbtn');
 }
@@ -799,12 +824,12 @@ function valid(o) {
 }
 
 /* ---------- base ---------- */
-const ICONS = { cadeado: 'M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3', olho: 'M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6', fechado: 'M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6zM4 20L20 4', inicio: 'M4 11l8-7 8 7M6 10v10h12V10', extrato: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', lancar: 'M12 5v14M5 12h14', cartoes: 'M3 6h18v12H3zM3 10h18', receitas: 'M12 3v12M7 10l5 5 5-5M4 20h16',
+const ICONS = { conferir: 'M4 6h16v12H4zM4 10h16M8 15l2 2 4-4', cadeado: 'M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3', olho: 'M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6', fechado: 'M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6zM4 20L20 4', inicio: 'M4 11l8-7 8 7M6 10v10h12V10', extrato: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', lancar: 'M12 5v14M5 12h14', cartoes: 'M3 6h18v12H3zM3 10h18', receitas: 'M12 3v12M7 10l5 5 5-5M4 20h16',
   saldo: 'M4 7h15v12H4zM4 7l11-3v3M15 13h1', fixas: 'M5 5h14v15H5zM5 10h14M8 3v4M16 3v4', resumo: 'M5 20v-7M12 20V4M19 20v-11', menu: 'M4 7h16M4 12h16M4 17h16',
   calendario: 'M5 5h14v15H5zM5 10h14M9 14h.01M15 14h.01', planejar: 'M12 3a9 9 0 1 0 9 9M12 7a5 5 0 1 0 5 5M12 12l7-7', fora: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6M3 20c0-4 3-6 6-6s6 2 6 6M17 8v6M14 11h6',
   fluxo: 'M4 5h16v14H4zM4 10h16M10 5v14', ano: 'M4 19l5-6 4 3 7-9', aprender: 'M12 6c-3-2-6-2-8-1v13c2-1 5-1 8 1 3-2 6-2 8-1V5c-2-1-5-1-8 1zM12 6v13', ajustes: 'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4' };
 const svg = id => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[id]}"/></svg>`;
-const PAGES = [['inicio', 'Início', vInicio], ['extrato', 'Extrato', vExtrato], ['lancar', 'Despesa', vLancar], ['receitas', 'Receita', vReceitas], ['cartoes', 'Cartões', vCartoes], ['fatura', 'Faturas', vFatura], ['saldo', 'Saldo', vSaldo], ['fixas', 'Fixas', vFixas],
+const PAGES = [['inicio', 'Início', vInicio], ['extrato', 'Extrato', vExtrato], ['lancar', 'Despesa', vLancar], ['receitas', 'Receita', vReceitas], ['cartoes', 'Cartões', vCartoes], ['fatura', 'Faturas', vFatura], ['conferir', 'Conferir limite', vConferir], ['saldo', 'Saldo', vSaldo], ['fixas', 'Fixas', vFixas],
   ['calendario', 'Calendário', vCalendario], ['planejar', 'Planejar', vPlanejar], ['resumo', 'Resumo', vResumo], ['fora', 'Por Fora', vFora], ['fluxo', 'Fluxo diário', vFluxo], ['ano', 'Ano', vAno], ['aprender', 'Aprender', vAprender], ['ajustes', 'Ajustes', vAjustes], ['menu', 'Menu', vMenu]];
 const PHONE = ['inicio', 'extrato', 'lancar', 'cartoes', 'menu'];
 function render() {
