@@ -118,7 +118,19 @@ function invoices(db) {
     if (done.has(c.key)) return;
     const inv = get(c.cardId, c.due); inv.items.push(c); inv.total += c.v; inv.open += c.v;
   });
-  return [...map.values()].sort((a, b) => a.due.localeCompare(b.due));
+  const out = [...map.values()].sort((a, b) => a.due.localeCompare(b.due));
+  // estorno maior que o que sobrou na fatura: o crédito vai para a próxima fatura do mesmo cartão
+  out.forEach((inv, n) => {
+    if (inv.open >= 0) return;
+    const prox = out.slice(n + 1).find(x => x.cardId === inv.cardId);
+    if (!prox) return;
+    inv.items.filter(c => !c.paid && c.v < 0).forEach(c => {
+      if (inv.open >= 0) return;
+      inv.items.splice(inv.items.indexOf(c), 1); inv.total -= c.v; inv.open -= c.v;
+      const m = { ...c, due: prox.due }; prox.items.push(m); prox.total += m.v; prox.open += m.v;
+    });
+  });
+  return out.filter(i => i.items.length);
 }
 function payInvoice(db, inv, date, accountId, ts) {
   const items = inv.items.filter(i => !i.paid);
@@ -138,7 +150,7 @@ function applyDue(db, now = today()) {
   let n = 0;
   invoices(db).forEach(inv => {
     const card = db.cards.find(c => c.id === inv.cardId);
-    if (inv.open && card && card.auto !== false && inv.due <= now) { payInvoice(db, inv, inv.due, card.accountId, Date.parse(inv.due)); n++; }
+    if (inv.open > 0 && card && card.auto !== false && inv.due <= now) { payInvoice(db, inv, inv.due, card.accountId, Date.parse(inv.due)); n++; }
   });
   db.fixed.filter(f => (f.mode === 'conta' || f.mode === 'receita') && f.auto !== false).forEach(f => fixedMonths(f, now.slice(0, 7)).forEach(ym => {
     const k = f.id + '|' + ym, date = dayIn(ym, f.day), v = fixedValue(f, ym);
@@ -154,7 +166,7 @@ function events(db, now = today()) {
   db.expenses.filter(e => e.method !== 'Crédito').forEach(e => add(e.date, -e.value, e.desc || e.cat, e.accountId, 'diario', e.ts, { personId: e.personId, key: e.id, exp: e.id }));
   const name = id => (db.cards.find(c => c.id === id) || {}).name || 'cartão removido';
   db.paid.forEach(p => add(p.date, -p.items.reduce((s, i) => s + i.v, 0), 'Fatura ' + name(p.cardId), p.accountId, 'saida', p.ts, { paid: true }));
-  invoices(db).filter(i => i.open).forEach(i => {
+  invoices(db).filter(i => i.open > 0).forEach(i => {
     const card = db.cards.find(c => c.id === i.cardId);
     add(i.due, -i.open, 'Fatura ' + name(i.cardId), card && card.accountId, 'saida', 0, { inv: i });
   });

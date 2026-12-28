@@ -225,7 +225,7 @@ function vLancar() {
   if (exp.cat === 'Por Fora') h += `<label>Quem vai te pagar?</label>${chips(opts(db.people), exp.personId, v => exp.personId = v)}<div class="small">Dividiu em dois cartões? Lance um de cada vez com a mesma descrição: a dívida aparece junta.</div>${btn('+ Nova pessoa', () => editPerson(), 'add')}`;
   h += `<label>Forma de pagamento</label>${chips(['Crédito', 'Débito', 'Pix', 'Dinheiro'].map(x => [x, x]), exp.method, v => exp.method = v)}`;
   if (exp.method === 'Crédito') {
-    if (!ranked.length) h += box('Cadastre um cartão na aba Cartões, ou importe seus dados em Mais.');
+    if (!ranked.length) h += box('Cadastre um cartão na aba Cartões, ou importe seus dados em Ajustes.');
     else {
       const best = ranked[0];
       h += `<div class="best"><div class="row">${icon(best.c)}<span><b>Melhor cartão: ${esc(best.c.name)}</b><br>1ª fatura ${br(best.due)}, daqui a ${best.days} dias</span></div></div>
@@ -271,7 +271,7 @@ function editExpense(e) {
     db.paid.forEach(p => p.items.forEach(i => { if (i.key.startsWith(e.id + ':')) Object.assign(i, { desc: e.desc || e.cat, cat: e.cat, personId: e.personId }); }));
   }, () => {
     if (!sure(locked ? 'Há parcelas já pagas. Remover apaga só as parcelas em aberto e mantém o que foi pago. Continuar?' : 'Remover este lançamento?')) return false;
-    db.expenses = db.expenses.filter(x => x !== e);
+    db.expenses = db.expenses.filter(x => x !== e && !(x.refund && (x.ref || '').startsWith(e.id + ':') && !isPaid(x.id)));
   });
 }
 
@@ -338,8 +338,8 @@ function editLimit(c) {
 }
 function invoiceBox(i) {
   const c = by(db.cards, i.cardId);
-  const veio = c && i.open && (c.first === i.due.slice(0, 7) || i.items.some(x => !x.paid && (db.moved || {})[moveKey(x)]));
-  return box(`<div class="row"><span><b>${br(i.due)} · ${esc(c ? c.name : '—')}</b><br><span class="small">${i.open ? 'Em aberto ' + brl(i.open) : 'Paga'}</span></span><b>${brl(i.total)}</b></div><div class="acts">${btn('Ver itens', () => showInvoice(i))}${i.open ? btn('Marcar paga', () => form('Pagar fatura', [
+  const veio = c && i.open > 0 && (c.first === i.due.slice(0, 7) || i.items.some(x => !x.paid && (db.moved || {})[moveKey(x)]));
+  return box(`<div class="row"><span><b>${br(i.due)} · ${esc(c ? c.name : '—')}</b><br><span class="small">${i.open > 0 ? 'Em aberto ' + brl(i.open) : i.open < 0 ? 'Crédito a seu favor ' + brl(-i.open) : 'Paga'}</span></span><b>${brl(i.total)}</b></div><div class="acts">${btn('Ver itens', () => showInvoice(i))}${i.open > 0 ? btn('Marcar paga', () => form('Pagar fatura', [
     { k: 'date', label: 'Pago em', type: 'date', value: today() }, { k: 'accountId', label: 'Saiu da conta', type: 'select', value: c && c.accountId, options: opts(db.accounts) }
   ], o => { if (!need(o.date, 'Escolha a data.')) return false; payInvoice(db, i, o.date, o.accountId, Date.now()); })) + btn('Lançar estorno', () => estornar(i)) + btn('Jogar para frente', () => jogar(i)) : btn('Lançar estorno', () => estornar(i)) + btn('Desfazer pagamento', () => {
     if (!sure('Reabrir esta fatura?')) return;
@@ -378,11 +378,11 @@ function vCartoes() {
   }
   h += btn('Ver todas as faturas do mês', () => verFaturas(''), 'pri') + btn('Conferir limite com o banco', () => go('conferir'), 'add') + btn('Compras parceladas', () => go('parcelas'), 'add');
   h += db.cards.filter(c => !c.off).map(c => {
-    const next = all.find(i => i.cardId === c.id && i.open);
+    const next = all.find(i => i.cardId === c.id && i.open > 0);
     const used = limitUsed(db, c.id, today(), all), livre = c.limit - used;
     return box(`<div class="row">${icon(c)}<span><b>${esc(c.name)}</b><br><span class="small">Vence ${c.due} · compra ${c.best}<br>${next ? dm(next.due) + ' · ' + brl(next.open) : 'Sem fatura'}</span></span>${btn('Editar', () => editCard(c))}</div>${c.limit ? `<div class="row"><span>${livre < 0 ? 'Limite estourado em' : 'Limite disponível'}</span><b class="big-lim ${livre < 0 ? 'neg' : 'pos'}">${brl(Math.abs(livre))}</b></div>${bar(used, c.limit, 'Usado ' + brl(used) + ' de ' + brl(c.limit))}` : `<div class="small">Sem limite cadastrado${used ? ' · em aberto ' + brl(used) : ''}</div>`}${btn('Ver faturas de cada mês', () => verFaturas(c.id), 'add')}${btn(c.limit ? 'Mudar limite' : 'Colocar limite', () => editLimit(c), 'add')}`);
   }).join('') + btn('+ Novo cartão', () => editCard(), 'add');
-  const open = all.filter(i => i.open).slice(0, 12);
+  const open = all.filter(i => i.open > 0).slice(0, 12);
   if (open.length) h += '<h2>Faturas em aberto</h2>' + open.map(invoiceBox).join('');
   return h;
 }
@@ -854,6 +854,10 @@ const GUIA = [
   ['Por Fora', 'É compra sua no cartão que outra pessoa paga. Escolha a pessoa e, quando ela pagar, toque em Recebi um pagamento e digite quanto foi, mesmo que seja só uma parte. Não lance também como Receita.'],
   ['Saldo previsto', 'É o último saldo que você salvou, mais o que vai entrar, menos o que vai sair. Só é certo se as entradas e contas futuras estiverem lançadas.'],
   ['Limite e reserva', 'Gaste menos do que entra, pague a fatura inteira e junte uma reserva para imprevistos antes de outros objetivos.'],
+  ['Calculadora', 'Em qualquer campo de valor, toque em +, −, × ou ÷ e digite o próximo número. O resultado aparece embaixo.'],
+  ['Limite dos cartões', 'Em Cartões, coloque o limite de cada um. Em Conferir limite, digite o que o banco mostra em uso e o app diz quanto falta lançar.'],
+  ['Faturas e estorno', 'Em Cartões, veja as faturas de cada mês. Nelas dá para lançar um estorno, total ou parcial, ou jogar o que está aberto para o mês seguinte.'],
+  ['Compras parceladas', 'Em Parceladas você acompanha cada compra, edita e confirma as sequências que vieram das planilhas.'],
   ['PC e celular', 'Em Ajustes, toque em Entrar com Google nos dois aparelhos e use a mesma senha do app. Os lançamentos passam de um para o outro sozinhos quando há internet. O backup em arquivo continua valendo como cópia extra.']];
 const vAprender = () => '<h1>Aprender</h1>' + GUIA.map(([t, x]) => `<details class="box"><summary><b>${t}</b></summary><p>${x.replace(/\n/g, '<br>')}</p></details>`).join('');
 function tour() {
