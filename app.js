@@ -192,9 +192,15 @@ const day = n => Number.isInteger(n) && n >= 1 && n <= 31;
 /* ---------- Lançar despesa ---------- */
 function parcHtml() {
   const card = by(db.cards, exp.cardId), total = cents(exp.value), n = Math.max(1, Math.min(48, Math.floor(+exp.n || 1)));
-  if (!card || !(total > 0)) return '';
+  if (!card) return '';
+  let lim = '';
+  if (card.limit) {
+    const livre = card.limit - limitUsed(db, card.id, today()), resta = livre - total;
+    lim = `<div class="best"><span>Disponível no <b>${esc(card.name)}</b>: ${brl(livre)}${total > 0 ? resta < 0 ? `. Essa compra passa ${brl(-resta)} do limite.` : `. Depois da compra: <b>${brl(resta)}</b>.` : ''}</span></div>`;
+  }
+  if (!(total > 0)) return lim;
   const first = invoiceDue(card, exp.date);
-  return box(split(total, n).map((v, i) => row(`${i + 1}/${n} · fatura ${br(i ? dayIn(addM(first.slice(0, 7), i), card.due) : first)}`, brl(v))).join(''));
+  return lim + box(split(total, n).map((v, i) => row(`${i + 1}/${n} · fatura ${br(i ? dayIn(addM(first.slice(0, 7), i), card.due) : first)}`, brl(v))).join(''));
 }
 function recentes() {
   const seen = new Set();
@@ -290,6 +296,9 @@ function editCard(c) {
     if (open || db.paid.some(p => p.cardId === c.id)) c.off = true; else db.cards = db.cards.filter(x => x !== c);
   }));
 }
+function editLimit(c) {
+  form('Limite do ' + c.name, [{ k: 'limit', label: 'Limite total do cartão (0 remove)', type: 'money', value: c.limit }], o => { c.limit = Math.max(0, o.limit); });
+}
 function invoiceBox(i) {
   const c = by(db.cards, i.cardId);
   return box(`<div class="row"><span><b>${br(i.due)} · ${esc(c ? c.name : '—')}</b><br><span class="small">${i.open ? 'Em aberto ' + brl(i.open) : 'Paga'}</span></span><b>${brl(i.total)}</b></div><div class="acts">${btn('Ver itens', () => showInvoice(i))}${i.open ? btn('Marcar paga', () => form('Pagar fatura', [
@@ -313,10 +322,15 @@ function showInvoice(i) {
 function vCartoes() {
   const all = invoices(db);
   let h = '<h1>Meus cartões</h1>';
+  const comLim = db.cards.filter(c => !c.off && c.limit);
+  if (comLim.length) {
+    const tot = comLim.reduce((s, c) => s + c.limit, 0), us = comLim.reduce((s, c) => s + limitUsed(db, c.id, today(), all), 0);
+    h += box(`<div class="row"><span><b>Limite disponível</b><br><span class="small">${comLim.length} ${comLim.length > 1 ? 'cartões' : 'cartão'} com limite</span></span><b class="big-lim ${tot - us < 0 ? 'neg' : 'pos'}">${brl(tot - us)}</b></div>${bar(us, tot, 'Usado ' + brl(us) + ' de ' + brl(tot))}`);
+  }
   h += db.cards.filter(c => !c.off).map(c => {
     const next = all.find(i => i.cardId === c.id && i.open);
-    const used = all.filter(i => i.cardId === c.id).reduce((s, i) => s + i.open, 0);
-    return box(`<div class="row">${icon(c)}<span><b>${esc(c.name)}</b><br><span class="small">Vence ${c.due} · compra ${c.best}<br>${next ? dm(next.due) + ' · ' + brl(next.open) : 'Sem fatura'}</span></span>${btn('Editar', () => editCard(c))}</div>${c.limit ? bar(used, c.limit, 'Limite usado ' + brl(used) + ' de ' + brl(c.limit)) : ''}`);
+    const used = limitUsed(db, c.id, today(), all), livre = c.limit - used;
+    return box(`<div class="row">${icon(c)}<span><b>${esc(c.name)}</b><br><span class="small">Vence ${c.due} · compra ${c.best}<br>${next ? dm(next.due) + ' · ' + brl(next.open) : 'Sem fatura'}</span></span>${btn('Editar', () => editCard(c))}</div>${c.limit ? `<div class="row"><span>${livre < 0 ? 'Limite estourado em' : 'Limite disponível'}</span><b class="big-lim ${livre < 0 ? 'neg' : 'pos'}">${brl(Math.abs(livre))}</b></div>${bar(used, c.limit, 'Usado ' + brl(used) + ' de ' + brl(c.limit))}` : `<div class="small">Sem limite cadastrado${used ? ' · em aberto ' + brl(used) : ''}</div>`}${btn(c.limit ? 'Mudar limite' : 'Colocar limite', () => editLimit(c), 'add')}`);
   }).join('') + btn('+ Novo cartão', () => editCard(), 'add');
   const open = all.filter(i => i.open).slice(0, 12);
   if (open.length) h += '<h2>Faturas em aberto</h2>' + open.map(invoiceBox).join('');

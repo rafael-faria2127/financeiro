@@ -62,6 +62,19 @@ function cardCharges(db) {
   }));
   return out;
 }
+/* limite tomado: tudo em aberto, menos assinatura no cartão que ainda não foi cobrada */
+function limitUsed(db, cardId, now, all = invoices(db)) {
+  let s = 0;
+  all.filter(i => i.cardId === cardId).forEach(i => i.items.forEach(c => {
+    if (c.paid) return;
+    if (c.key.startsWith('fix:')) {
+      const [, id, ym] = c.key.split(':'), f = db.fixed.find(x => String(x.id) === id);
+      if (f && dayIn(ym, f.day) > now) return;
+    }
+    s += c.v;
+  }));
+  return s;
+}
 function paidKeys(db) {
   const m = new Map();
   db.paid.forEach(p => p.items.forEach(i => m.set(i.key, { ...i, cardId: p.cardId, due: p.due })));
@@ -196,4 +209,4 @@ function merge3(base, mine, theirs) {
   out.prefs = mine.prefs;
   return out;
 }
-if (typeof module !== 'undefined') module.exports = { merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
+if (typeof module !== 'undefined') module.exports = { limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
