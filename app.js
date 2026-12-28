@@ -460,6 +460,16 @@ function verParcelas(e) {
     + btn('Editar compra', () => { d.close(); editExpense(e); }, 'pri') + btn('Fechar', () => d.close(), 'add');
   d.showModal();
 }
+function sugestoes() {
+  const l = findInstallments(db, today().slice(0, 7));
+  if (!l.length) return '';
+  const curto = m => MES[+m.slice(5) - 1].slice(0, 3) + '/' + m.slice(2, 4);
+  return '<h2>Parecem parcelas</h2><div class="small">Valores iguais em meses seguidos, lançados um a um. Confirme só o que for compra parcelada (assinatura não é).</div>' + l.map(g => box(row(`<b>${g.n}x de ${brl(g.v)}</b><br><span class="small">${esc(nameOf(db.cards, g.cardId))} · ${esc(g.cat)} · ${curto(g.from)} a ${curto(g.to)}</span>`, `<b>${brl(g.v * g.n)}</b>`)
+    + `<div class="acts">${btn('É parcelada', () => form('Compra parcelada', [{ k: 'desc', label: 'O que foi comprado?', value: '' },
+      ...(g.cat === 'Por Fora' || g.personId ? [{ k: 'p', label: 'Quem vai te pagar?', type: 'select', value: g.personId, options: [['', 'A definir'], ...opts(db.people)] }] : [])], o => {
+      joinInstallments(db, g, o.desc || 'Compra parcelada', o.p === undefined ? g.personId : o.p); toast('Virou compra parcelada');
+    }))}${btn('Não é', () => { db.notParcel = db.notParcel || {}; db.notParcel[g.id] = 1; commit(); })}</div>`)).join('');
+}
 function vParcelas() {
   const all = invoices(db);
   const compras = db.expenses.filter(e => e.method === 'Crédito' && e.n > 1 && !e.refund).map(e => {
@@ -471,7 +481,7 @@ function vParcelas() {
   h += chips([['a', 'Em andamento'], ['q', 'Quitadas']], quitadas ? 'q' : 'a', v => quitadas = v === 'q');
   h += lista.map(({ e, l, pagas, falta }) => box(`${row(`<b>${esc(e.desc || e.cat)}</b><br><span class="small">${esc(nameOf(db.cards, e.cardId))} · ${dm(e.date)}${e.personId ? ' · ' + esc(nameOf(db.people, e.personId)) + ' paga' : ''}</span>`, `<b>${brl(e.value)}</b><br><span class="small">${e.n}x de ${brl(l.length ? l[l.length - 1].v : 0)}</span>`)}${bar(pagas, l.length, `${pagas} de ${l.length} pagas · falta ${brl(falta)}`, true)}<div class="acts">${btn('Ver parcelas', () => verParcelas(e))}${btn('Editar', () => editExpense(e))}</div>`)).join('')
     || box(quitadas ? 'Nenhuma compra quitada ainda.' : 'Nenhuma compra parcelada em andamento. Lance uma despesa no crédito com 2 parcelas ou mais.');
-  return h;
+  return h + sugestoes();
 }
 
 /* ---------- Receitas ---------- */

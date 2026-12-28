@@ -13,7 +13,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 
 function blank() {
   return { v: 1, accounts: [{ id: 'din', name: 'Dinheiro' }], cards: [], cats: ['Geral', 'Lazer', 'Moto / Carro', 'Por Fora'],
-    expenses: [], incomes: [], fixed: [], people: [], paid: [], fixedPaid: {}, received: {}, moved: {}, snaps: {},
+    expenses: [], incomes: [], fixed: [], people: [], paid: [], fixedPaid: {}, received: {}, moved: {}, notParcel: {}, snaps: {},
     meta: 0, budget: [], notes: [], limits: {}, goals: [], debts: [], transfers: [], prefs: {}, dollar: { usd: 0, rate: 0, invested: 0 } };
 }
 
@@ -193,6 +193,48 @@ function netRefunds(list) {
   list.filter(x => x.ref).forEach(r => { const o = out.find(x => x.key === r.ref); if (o) o.v = Math.max(0, o.v + r.v); });
   return out;
 }
+/* Acha valores iguais, no mesmo cartão, em 3 meses seguidos ou mais (lançados um a um) */
+function findInstallments(db, ym) {
+  const mes = {};
+  invoices(db).forEach(i => i.items.forEach(c => { mes[c.key] = i.due.slice(0, 7); }));
+  const grupos = new Map();
+  db.expenses.filter(e => e.method === 'Crédito' && (e.n || 1) === 1 && !e.refund && mes[e.id + ':0']).forEach(e => {
+    const k = [e.cardId, e.value, e.cat, e.personId || ''].join('|');
+    if (!grupos.has(k)) grupos.set(k, []);
+    grupos.get(k).push({ e, m: mes[e.id + ':0'] });
+  });
+  const out = [];
+  grupos.forEach(l => {
+    let resto = l.sort((a, b) => a.m.localeCompare(b.m));
+    while (resto.length) {
+      const run = [resto[0]];
+      resto.slice(1).forEach(x => { if (x.m === addM(run[run.length - 1].m, 1)) run.push(x); });
+      resto = resto.filter(x => !run.includes(x));
+      const id = run[0].e.id;
+      if (run.length >= 3 && run.length <= 48 && run[run.length - 1].m >= ym && !(db.notParcel || {})[id])
+        out.push({ id, ids: run.map(x => x.e.id), from: run[0].m, to: run[run.length - 1].m, n: run.length, v: run[0].e.value, cardId: run[0].e.cardId, cat: run[0].e.cat, personId: run[0].e.personId || '' });
+    }
+  });
+  return out.sort((a, b) => b.n - a.n || b.v - a.v);
+}
+/* Junta esses lançamentos numa compra parcelada sem mudar o valor de nenhuma fatura */
+function joinInstallments(db, g, desc, personId) {
+  const first = db.expenses.find(e => e.id === g.ids[0]), n = g.ids.length;
+  const troca = {};
+  g.ids.forEach((id, i) => { troca[id + ':0'] = `${first.id}:${i}`; });
+  db.paid.forEach(p => p.items.forEach(it => {
+    const novo = troca[it.key]; if (!novo) return;
+    Object.assign(it, { key: novo, desc, personId, part: `${+novo.split(':').pop() + 1}/${n}` });
+  }));
+  const rec = {};
+  Object.entries(db.received).forEach(([k, v]) => { const [base, extra] = k.split('#'); rec[(troca[base] || base) + (extra ? '#' + extra : '')] = v; });
+  db.received = rec;
+  db.expenses.forEach(e => { if (e.ref && troca[e.ref]) e.ref = troca[e.ref]; });
+  g.ids.forEach(id => { if (db.moved) delete db.moved[id]; });
+  Object.assign(first, { value: g.v * n, n, invMonth: g.from, desc, personId });
+  const fora = new Set(g.ids.slice(1));
+  db.expenses = db.expenses.filter(e => !fora.has(e.id));
+}
 /* Resumo por competência: fatura conta no mês do vencimento, mesmo se paga antes */
 function monthSummary(db, ym, unmarked = {}) {
   let entrou = db.incomes.filter(i => i.date.slice(0, 7) === ym).reduce((s, i) => s + i.value, 0);
@@ -230,7 +272,7 @@ function merge3(base, mine, theirs) {
     const map = l => new Map((l || []).map(x => [x.id, x])), o = map(b[k]), m = map(mine[k]), t = map(theirs[k]);
     out[k] = [...new Set([...m.keys(), ...t.keys()])].map(id => pick(o.get(id), m.get(id), t.get(id))).filter(Boolean);
   });
-  ['received', 'moved', 'fixedPaid', 'snaps', 'limits'].forEach(k => {
+  ['received', 'moved', 'notParcel', 'fixedPaid', 'snaps', 'limits'].forEach(k => {
     const o = b[k] || {}, m = mine[k] || {}, t = theirs[k] || {};
     out[k] = {};
     new Set([...Object.keys(m), ...Object.keys(t)]).forEach(id => { const v = pick(o[id], m[id], t[id]); if (v !== undefined) out[k][id] = v; });
@@ -246,4 +288,4 @@ function merge3(base, mine, theirs) {
   out.prefs = mine.prefs;
   return out;
 }
-if (typeof module !== 'undefined') module.exports = { foraDesde, netRefunds, pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
+if (typeof module !== 'undefined') module.exports = { findInstallments, joinInstallments, foraDesde, netRefunds, pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
