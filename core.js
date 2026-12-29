@@ -327,7 +327,8 @@ function painelMes(db, ym) {
   const soma = l => l.reduce((t, x) => t + x.v, 0), noMes = l => l.filter(x => x.date.slice(0, 7) === ym);
   const foraMes = soma(noMes(itens).filter(ehFora)), recebido = soma(noMes(pagos));
   const entrouTotal = s.entrou + soma(noMes(Object.values(db.received)));
-  const entrou = entrouTotal - recebido, gasto = s.saiu - foraMes;
+  // igual à planilha: a parcela por fora do mês sai das entradas e das saídas
+  const entrou = entrouTotal - foraMes, gasto = s.saiu - foraMes;
   const cats = {};
   noMes(itens).filter(c => !ehFora(c)).forEach(c => { const k = c.cat || 'Geral'; cats[k] = (cats[k] || 0) + c.v; });
   const resto = gasto - Object.values(cats).reduce((t, v) => t + v, 0);
