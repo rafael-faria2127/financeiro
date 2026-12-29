@@ -263,11 +263,30 @@ function monthSummary(db, ym, unmarked = {}) {
   const est = invoices(db).flatMap(i => i.items).filter(c => c.ref);
   const liquido = netRefunds([...fora.filter(f => !est.some(r => r.key === f.key)), ...est]).filter(f => f.v > 0);
   const marcado = liquido.filter(f => !unmarked[f.key]).reduce((s, f) => s + f.v, 0);
-  // sobra = saldo do último dia com lançamento - saldo do primeiro (as linhas do Fluxo diário)
-  const ev = events(db), dias = ev.filter(e => e.date.slice(0, 7) === ym).map(e => e.date).sort();
-  const d1 = dias[0] || '', d2 = dias[dias.length - 1] || '';
-  const ini = balance(db, d1 || dayIn(ym, 31), null, ev), fim = balance(db, d2 || dayIn(ym, 31), null, ev);
-  return { entrou, saiu, fora: liquido, marcado, d1, d2, ini, fim, sobra: fim - ini };
+  return { entrou, saiu, fora: liquido, marcado, ...realMonth(db, ym, liquido) };
+}
+/* Sobra real: saldo no fim do mês menos o saldo no fim do mês anterior */
+function realMonth(db, ym, fora = [], now = today()) {
+  const ev = events(db, now), antes = dayIn(addM(ym, -1), 31), ate = dayIn(ym, 31);
+  const soma = l => l.reduce((s, e) => s + e.v, 0);
+  // vencido e não pago só pesa no saldo de hoje em diante
+  const doMes = ev.filter(e => { if (e.pending && ate <= now) return false; return (e.pending ? now : e.date).slice(0, 7) === ym; });
+  let ini = balance(db, antes, null, ev, now);
+  // sem saldo salvo antes do mês: parte do primeiro saldo salvo dentro dele e desconta o que veio até ali
+  const d = !lastSnap(db, antes) && Object.keys(db.snaps).filter(x => x > antes && x <= ate).sort()[0];
+  if (d) {
+    const s = { date: d, ...db.snaps[d] };
+    ini = Object.values(s.values).reduce((t, v) => t + v, 0) - soma(doMes.filter(e => !e.pending && !after(e, s)));
+  }
+  const fim = balance(db, ate, null, ev, now), sobra = fim - ini;
+  const tipo = t => soma(doMes.filter(e => t.includes(e.type)));
+  const entradas = tipo(['entrada']), recebido = tipo(['recebido']), saidas = -tipo(['diario', 'saida']);
+  const ajuste = sobra - (entradas + recebido - saidas);
+  const hoje = ym === now.slice(0, 7) ? balance(db, now, null, ev, now) - ini : null;
+  const vencidas = ym <= now.slice(0, 7) ? -soma(ev.filter(e => e.pending && e.date.slice(0, 7) <= ym && (ym === now.slice(0, 7) || e.date.slice(0, 7) === ym))) : 0;
+  const got = k => Object.entries(db.received).filter(([x]) => x === k || x.startsWith(k + '#')).reduce((s, [, r]) => s + r.v, 0);
+  const falta = fora.filter(f => f.date >= foraDesde(db)).reduce((s, f) => s + Math.max(0, f.v - got(f.key)), 0);
+  return { ini, fim, sobra, entradas, recebido, saidas, ajuste, hoje, vencidas, falta };
 }
 /* gastos do mês por categoria (cartão conta no mês da fatura) */
 function byCategory(db, ym) {

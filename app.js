@@ -610,8 +610,15 @@ function vResumo() {
   const s = monthSummary(db, month);
   let h = '<h1>Resumo</h1>' + monthNav();
   h += `<div class="hero">Sobra do mês<b class="big">${brl(s.sobra)}</b>${db.meta ? 'Meta: ' + brl(db.meta) + (s.sobra >= db.meta ? ' · dentro da meta' : ' · faltam ' + brl(db.meta - s.sobra)) : ''}</div>`;
-  h += box(row('Saldo no primeiro lançamento' + (s.d1 ? ` (dia ${s.d1.slice(8)})` : ''), brl(s.ini)) + row('Saldo no último lançamento' + (s.d2 ? ` (dia ${s.d2.slice(8)})` : ''), brl(s.fim)) + row('<b>Sobra (último − primeiro)</b>', `<b>${brl(s.sobra)}</b>`));
-  h += box(row('Entrou', brl(s.entrou)) + row('Saiu (tudo)', '− ' + brl(s.saiu)));
+  const cur = today().slice(0, 7), titulo = month < cur ? 'Como o mês fechou' : 'Previsão até o fim do mês';
+  const sinal = v => (v < 0 ? '− ' : '+ ') + brl(Math.abs(v));
+  h += box(`<h2>${titulo}</h2>` + (s.hoje != null ? row('Já aconteceu (até hoje)', `<b class="${s.hoje < 0 ? 'neg' : 'pos'}">${brl(s.hoje)}</b>`) : '')
+    + row('Saldo antes do mês', brl(s.ini)) + row('Entradas na conta', sinal(s.entradas)) + row('Recebido por fora', sinal(s.recebido)) + row('Saídas da conta', sinal(-s.saidas))
+    + (s.ajuste ? row('Ajuste do saldo salvo<br><span class="small">o que não foi lançado</span>', sinal(s.ajuste)) : '')
+    + row('Saldo no fim do mês', brl(s.fim)) + row(`<b>${s.sobra < 0 ? 'Faltou' : 'Sobrou'}</b>`, `<b class="${s.sobra < 0 ? 'neg' : 'pos'}">${brl(s.sobra)}</b>`));
+  if (s.falta || s.vencidas) h += box((s.falta ? row('Ainda falta te pagarem', brl(s.falta)) + row('Sobra se te pagarem', `<b>${brl(s.sobra + s.falta)}</b>`) : '')
+    + (s.vencidas ? row('<b class="neg">Vencido e não pago</b>', `<b class="neg">${brl(s.vencidas)}</b>`) : ''));
+  h += box('<h2>Gastos e receitas do mês</h2>' + row('Receitas lançadas', brl(s.entrou)) + row('Gastos (faturas no vencimento)', brl(s.saiu)));
   const agora = byCategory(db, month), antes = byCategory(db, addM(month, -1));
   const nomes = [...new Set([...Object.keys(agora), ...Object.keys(antes)])].filter(c => agora[c] || antes[c]).sort((a, b) => (agora[b] || 0) - (agora[a] || 0));
   if (nomes.length) h += `<h2>Comparado com ${MES[+addM(month, -1).slice(5) - 1].toLowerCase()}</h2>` + box(nomes.map(c => { const d = (agora[c] || 0) - (antes[c] || 0); return row(`${esc(c)}<br><span class="small">antes ${brl(antes[c] || 0)}</span>`, `<b>${brl(agora[c] || 0)}</b><br><span class="small ${d > 0 ? 'neg' : 'pos'}">${d > 0 ? '▲ ' : d < 0 ? '▼ ' : ''}${brl(Math.abs(d))}</span>`); }).join(''));
@@ -718,7 +725,7 @@ function vAno() {
   const sums = MES.map((_, i) => monthSummary(db, `${year}-${pad(i + 1)}`));
   let h = `<h1>Visão do ano</h1><div class="nav">${btn('‹', () => { year--; render(); })}<b>${year}</b>${btn('›', () => { year++; render(); })}</div><h2>Faturas por cartão</h2>`;
   h += box(`<div class="scroll"><table><tr><th>Mês</th>${cards.map(c => `<th>${esc(c.name)}</th>`).join('')}<th>Total</th></tr>${MES.map((m, i) => `<tr><td>${m.slice(0, 3)}</td>${cards.map(c => `<td>${money(get(c.id, i + 1))}</td>`).join('')}<td><b>${money(cards.reduce((s, c) => s + get(c.id, i + 1), 0))}</b></td></tr>`).join('')}<tr><td><b>Ano</b></td>${cards.map(c => `<td><b>${money(inv.filter(x => x.cardId === c.id).reduce((s, x) => s + x.total, 0))}</b></td>`).join('')}<td><b>${money(inv.reduce((s, x) => s + x.total, 0))}</b></td></tr></table></div>`);
-  h += '<h2>Entrou, saiu e sobra</h2>' + box(`<div class="scroll"><table><tr><th>Mês</th><th>Entrou</th><th>Saiu</th><th>Por fora</th><th>Sobra</th></tr>${sums.map((s, i) => `<tr><td>${MES[i].slice(0, 3)}</td><td>${money(s.entrou)}</td><td>${money(s.saiu)}</td><td>${money(s.marcado)}</td><td><b>${money(s.sobra)}</b></td></tr>`).join('')}</table></div><div class="small">Sobra = saldo do último lançamento do mês menos o do primeiro.</div>`);
+  h += '<h2>Entrou, saiu e sobra</h2>' + box(`<div class="scroll"><table><tr><th>Mês</th><th>Entrou</th><th>Saiu</th><th>Por fora</th><th>Sobra</th></tr>${sums.map((s, i) => `<tr><td>${MES[i].slice(0, 3)}</td><td>${money(s.entrou)}</td><td>${money(s.saiu)}</td><td>${money(s.marcado)}</td><td><b>${money(s.sobra)}</b></td></tr>`).join('')}</table></div><div class="small">Sobra = saldo no fim do mês menos o saldo no fim do mês anterior.</div>`);
   return h;
 }
 function listEditor(title, list, fields, label) {
@@ -896,7 +903,7 @@ const GUIA = [
   ['Desfazer', 'Depois de salvar, apagar ou mudar algo, toque em Desfazer na faixa que aparece embaixo. Ela fica alguns segundos.'],
   ['Do seu jeito', 'Em Ajustes, escolha tema, cor, tamanho da letra e o que aparece no Início.'],
   ['Cobrar pelo WhatsApp', 'Em Por Fora, toque em Enviar cobrança na pessoa. O texto sai pronto e você escolhe para quem mandar.'],
-  ['Sobra do mês', 'É o saldo do último dia com lançamento menos o saldo do primeiro, como aparece no Fluxo diário.'],
+  ['Sobra do mês', 'É o saldo no fim do mês menos o saldo no fim do mês anterior. No Resumo aparece a conta: entradas, recebido por fora, saídas e o ajuste do saldo salvo.'],
   ['PC e celular', 'Em Ajustes, toque em Entrar com Google nos dois aparelhos e use a mesma senha do app. Os lançamentos passam de um para o outro sozinhos quando há internet. O backup em arquivo continua valendo como cópia extra.']];
 const vAprender = () => '<h1>Aprender</h1>' + GUIA.map(([t, x]) => `<details class="box"><summary><b>${t}</b></summary><p>${x.replace(/\n/g, '<br>')}</p></details>`).join('');
 function tour() {
