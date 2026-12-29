@@ -1,0 +1,23 @@
+name: Atualizar titulos do Tesouro
+on:
+  schedule:
+    - cron: '17 13,21 * * 1-5'
+  workflow_dispatch:
+  push:
+    paths: ['.github/titulos.py', '.github/workflows/titulos.yml']
+permissions:
+  contents: write
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 .github/titulos.py
+      - run: |
+          git add titulos.json
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Atualiza titulos do Tesouro"
+          git pull --rebase
+          git push
