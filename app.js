@@ -839,7 +839,7 @@ function vFluxo() {
     return `<br><span class="small">✓${dif ? ' ' + (dif > 0 ? '+' : '') + (db.prefs.hide ? '••' : money(dif)) : ''}</span>`;
   };
   const p = painelMes(db, month);
-  const resumo = box(head('Resumo do mês') + row('Entrou no total', brl(p.entrouTotal)) + row('Saiu no total', brl(p.gastoTotal)) + row('Por fora (sai das entradas e das saídas)', '− ' + brl(p.foraMes))
+  const resumo = box(head('Resumo do mês') + row('<b>Entrou no total</b>', `<b>${brl(p.entrouTotal)}</b>`) + row('<b>Saiu no total</b>', `<b>${brl(p.gastoTotal)}</b>`) + row('Por fora (sai das entradas e das saídas)', '− ' + brl(p.foraMes))
     + row('Entrada sua', brl(p.entrou)) + row('Saída sua', brl(p.gasto)) + (p.ajuste ? row('Ajuste (saldo salvo ou data do pagamento)', brl(p.ajuste)) : '')
     + row(`<b>${p.sobra < 0 ? 'Faltou' : 'Sobrou'}</b>`, `<b class="${p.sobra < 0 ? 'neg' : 'pos'}">${brl(p.sobra)}</b>`));
   return '<h1>Fluxo do dia a dia</h1>' + monthNav() + resumo + help('O <b>✓</b> marca o dia em que você salvou o saldo. O saldo salvo vale mais que a conta dos lançamentos até aquele dia, e o número ao lado do ✓ mostra a diferença.') + box(`<div class="scroll"><table class="fluxo"><tr><th>Dia</th><th>Entrada</th><th>Saída</th><th>Diário</th><th>Saldo</th></tr>${days.map(d => `<tr><td>${d.slice(8)}</td><td>${sum(d, ['entrada', 'recebido'])}</td><td>${sum(d, ['saida'])}</td><td>${sum(d, ['diario'])}</td><td>${db.prefs.hide ? '••' : money(balance(db, d, null, ev))}${ajuste(d)}</td></tr>`).join('')}</table></div>${days.length ? '' : '<div class="small">Sem movimentos neste mês.</div>'}`);
