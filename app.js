@@ -40,7 +40,7 @@ async function prf(id, s) {
 }
 async function bioCreate(pass) {
   const s = crypto.getRandomValues(new Uint8Array(32));
-  const c = await navigator.credentials.create({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { name: 'Meu Financeiro', id: location.hostname }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'Meu Financeiro', displayName: 'Meu Financeiro' },
+  const c = await navigator.credentials.create({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { name: 'Saldo', id: location.hostname }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'Saldo', displayName: 'Saldo' },
     pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' }, extensions: { prf: {} } } });
   if (!c.getClientExtensionResults().prf?.enabled) throw new Error('sem prf');
   const id = new Uint8Array(c.rawId), k = await prf(id, s), iv = crypto.getRandomValues(new Uint8Array(12));
@@ -74,7 +74,7 @@ function lockScreen() {
   const novo = !hasPassword(), el = $('#lock');
   el.hidden = false;
   const field = (id, t) => `<label for="${id}">${t}</label><input id="${id}" type="password" autocomplete="off" required>`;
-  el.innerHTML = `<form><div class="logo">${svg('cadeado')}</div><h1>Meu Financeiro</h1>
+  el.innerHTML = `<form><div class="logo">${svg('cadeado')}</div><h1>Saldo</h1>
     <p>${novo ? 'Crie uma senha com 6 caracteres ou mais. Ela protege seus dados neste aparelho.' : 'Digite sua senha para entrar.'}</p>
     ${!novo && bio() ? `<button type="button" class="pri" id="dig">Entrar com digital</button>` : ''}
     ${field('p1', 'Senha')}${novo ? field('p2', 'Repita a senha') : ''}
@@ -1006,7 +1006,7 @@ function render() {
   acts = [];
   aparencia(); anterior = foto();
   $('#app').innerHTML = PAGES.find(t => t[0] === tab)[2]() + (tab === 'saldo' ? btn('Transferir entre contas', () => editTransfer(), 'add') : '');
-  $('#nav').innerHTML = '<strong>Meu Financeiro</strong>' + PAGES.map(([id, t]) => btn(svg(id) + `<span>${id === 'lancar' ? 'Lançar' : t}</span>`, () => go(id), `${id === tab ? 'on' : ''} ${PHONE.includes(id) ? '' : 'desk'} ${id === 'lancar' ? 'fab' : ''} ${id === 'menu' ? 'mob' : ''}`)).join('');
+  $('#nav').innerHTML = '<strong>Saldo</strong>' + PAGES.map(([id, t]) => btn(svg(id) + `<span>${id === 'lancar' ? 'Lançar' : t}</span>`, () => go(id), `${id === tab ? 'on' : ''} ${PHONE.includes(id) ? '' : 'desk'} ${id === 'lancar' ? 'fab' : ''} ${id === 'menu' ? 'mob' : ''}`)).join('');
 }
 document.addEventListener('click', e => { const b = e.target.closest('button[data-tx]'); if (b) shown[b.dataset.tx].edit(); });
 let toastFim = 0;
