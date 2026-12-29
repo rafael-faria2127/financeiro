@@ -26,16 +26,18 @@ async function baseRead() {
 async function baseWrite(b) { try { localStorage.setItem(BASE, JSON.stringify({ uid: b.uid, gen: b.gen, ...await lacre(b.db) })); } catch (e) { } }
 const cloudOn = () => !!user;
 const cloudShort = () => user ? ' · ' + (nuvemMsg || 'sincronizando…') : '';
+/* ajuda quando a conta Google não aparece (comum em app instalado pelo Samsung Internet) */
+function ajudaLogin(){return /Android/.test(navigator.userAgent)?'<details style="margin-top:10px;font-size:14px;text-align:left"><summary>Sua conta Google não aparece?</summary><p>1. Abra o Chrome, entre em gmail.com e ative a sua conta do celular.</p><p>2. Abra este app no Chrome e toque em Entrar com Google.</p><p>3. Se funcionar, instale o app pelo Chrome.</p><p><a style="color:inherit;text-decoration:underline" href="intent://'+location.host+location.pathname+'#Intent;scheme=https;package=com.android.chrome;end">Abrir no Chrome</a></p></details>':''}
 function cloudBox() {
   return box('<h2>Conta Google</h2>' + (user
     ? `<div class="small">${esc(user.email || '')}<br>${esc(nuvemMsg || 'Sincronizando…')}</div>` + btn('Sincronizar agora', () => schedule(0), 'add') + btn('Sair da conta', () => { if (sure('Sair? Os dados continuam neste aparelho.')) fbApp.auth().signOut(); }, 'add')
-    : `<div class="small">Para usar no celular e no PC ao mesmo tempo. Use a mesma senha do app nos dois.${nuvemMsg ? '<br>' + esc(nuvemMsg) : ''}</div>` + btn('Entrar com Google', entrar, 'pri')));
+    : `<div class="small">Para usar no celular e no PC ao mesmo tempo. Use a mesma senha do app nos dois.${nuvemMsg ? '<br>' + esc(nuvemMsg) : ''}</div>` + btn('Entrar com Google', entrar, 'pri') + ajudaLogin()));
 }
 function redraw() { if (!locked && !$('#dlg').open && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '')) render(); }
 function entrar() {
   if (!fbApp) { load(); return alert('Sem conexão com o login. Verifique a internet e tente de novo.'); }
   picking = Date.now();
-  fbApp.auth().signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(e => { if (!/popup-closed|cancelled-popup/.test(e.code || '')) alert(e.code === 'auth/popup-blocked' ? 'O navegador bloqueou a janela de login. Libere os pop-ups deste site.' : 'Não foi possível entrar (' + (e.code || e.message) + ').'); });
+  fbApp.auth().signInWithPopup((()=>{const g=new firebase.auth.GoogleAuthProvider();g.setCustomParameters({prompt:'select_account'});return g})()).catch(e => { if (!/popup-closed|cancelled-popup/.test(e.code || '')) alert(e.code === 'auth/popup-blocked' ? 'O navegador bloqueou a janela de login. Libere os pop-ups deste site.' : 'Não foi possível entrar (' + (e.code || e.message) + ').'); });
 }
 const schedule = ms => { clearTimeout(timer); if (user && !locked) timer = setTimeout(() => chain = chain.then(sync), ms); };
 const ref = () => fbApp.firestore().collection('usuarios').doc(user.uid).collection('partes').doc('financeiro');
