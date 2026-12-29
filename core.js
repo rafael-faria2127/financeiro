@@ -315,6 +315,28 @@ function monthSummary(db, ym, unmarked = {}) {
   events(db).forEach(e => { if (e.cashback && e.date.slice(0, 7) === ym) entrou += e.v; });
   return { entrou, saiu, fora: liquido, marcado, ...realMonth(db, ym, liquido) };
 }
+/* Painel: separa o que é seu do que é de outras pessoas (por fora), mês a mês */
+const receitaFora = i => i.fora ?? /por\s*fora/i.test(i.desc || '');
+function painelMes(db, ym) {
+  const s = monthSummary(db, ym), inv = invoices(db);
+  const itens = [...inv.flatMap(i => i.items.map(c => ({ ...c, date: i.due }))),
+    ...db.expenses.filter(e => e.method !== 'Crédito').map(e => ({ key: e.id, v: e.value, cat: e.cat, personId: e.personId, date: e.date }))];
+  const dela = c => !!(c.personId || c.cat === 'Por Fora');
+  const chaves = new Set(itens.filter(dela).map(c => c.key)), ehFora = c => dela(c) || chaves.has(c.ref);
+  const pagos = [...Object.values(db.received).map(r => ({ date: r.date, v: r.v })), ...db.incomes.filter(receitaFora).map(i => ({ date: i.date, v: i.value }))];
+  const soma = l => l.reduce((t, x) => t + x.v, 0), noMes = l => l.filter(x => x.date.slice(0, 7) === ym);
+  const foraMes = soma(noMes(itens).filter(ehFora)), recebido = soma(noMes(pagos));
+  const entrouTotal = s.entrou + soma(noMes(Object.values(db.received)));
+  const entrou = entrouTotal - recebido, gasto = s.saiu - foraMes;
+  const cats = {};
+  noMes(itens).filter(c => !ehFora(c)).forEach(c => { const k = c.cat || 'Geral'; cats[k] = (cats[k] || 0) + c.v; });
+  const resto = gasto - Object.values(cats).reduce((t, v) => t + v, 0);
+  if (resto) cats.Fixa = (cats.Fixa || 0) + resto;
+  // dinheiro dos outros que ainda está com você no fim do mês (negativo: você adiantou)
+  const ate = dayIn(ym, 31), desde = foraDesde(db), janela = l => l.filter(x => x.date >= desde && x.date <= ate);
+  const guardado = soma(janela(pagos)) - soma(janela(itens).filter(ehFora));
+  return { entrou, gasto, sobra: entrou - gasto, entrouTotal, gastoTotal: s.saiu, foraMes, recebido, guardado, cats, saldo: s.fim, variacao: s.sobra };
+}
 /* Sobra real: saldo no fim do mês menos o saldo no fim do mês anterior */
 function realMonth(db, ym, fora = [], now = today()) {
   const ev = events(db, now), antes = dayIn(addM(ym, -1), 31), ate = dayIn(ym, 31);
@@ -376,4 +398,4 @@ function merge3(base, mine, theirs) {
   out.prefs = mine.prefs;
   return out;
 }
-if (typeof module !== 'undefined') module.exports = { cashback, diasUteis, rendimento, compararCartoes, REND, findInstallments, joinInstallments, foraDesde, netRefunds, pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
+if (typeof module !== 'undefined') module.exports = { painelMes, receitaFora, cashback, diasUteis, rendimento, compararCartoes, REND, findInstallments, joinInstallments, foraDesde, netRefunds, pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };

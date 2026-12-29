@@ -426,6 +426,26 @@ function vCartoes() {
   return h;
 }
 
+/* ---------- Painel do mês ---------- */
+function vPainel() {
+  const p = painelMes(db, month), ano = month.slice(0, 4);
+  const meses = MES.map((n, i) => { const ym = `${ano}-${pad(i + 1)}`; return { ym, l: n.slice(0, 3), ...painelMes(db, ym) }; });
+  const cor = v => v < 0 ? 'neg' : 'pos';
+  let h = '<h1>Painel do mês</h1>' + monthNav() + help('Aqui conta só o que é seu. Compra marcada como por fora não entra no seu gasto, e pagamento por fora não entra no que você ganhou. Se alguém paga adiantado, a parcela do mês sai desse dinheiro e o resto fica guardado para os próximos meses. Faturas contam no mês do vencimento.');
+  h += `<div class="hero">${p.sobra < 0 ? 'Faltou para você' : 'Sobrou para você'}<b class="big">${brl(p.sobra)}</b>Entrou ${brl(p.entrou)} · Gastou ${brl(p.gasto)}</div>`;
+  h += box(head('Seu gasto') + row('Tudo o que sai no mês', brl(p.gastoTotal)) + row('Parcelas e compras por fora', '− ' + brl(p.foraMes)) + row('<b>Gasto seu</b>', `<b>${brl(p.gasto)}</b>`));
+  h += box(head('Seu dinheiro que entrou') + row('Tudo o que entra no mês', brl(p.entrouTotal)) + row('Pagamentos por fora', '− ' + brl(p.recebido)) + row('<b>Entrada sua</b>', `<b>${brl(p.entrou)}</b>`));
+  const r = p.guardado > 0 ? rendimento(p.guardado, dayIn(month, 1), dayIn(addM(month, 1), 1), taxas()).liquido : 0;
+  h += box(head('Dinheiro dos outros') + (p.guardado >= 0 ? row('Guardado com você no fim do mês', `<b>${brl(p.guardado)}</b>`) + (r ? row('Pode render no mês (estimativa)', `<b class="pos">${brl(r)}</b>`) : '')
+    : row('Você adiantou e ainda falta receber', `<b class="neg">${brl(-p.guardado)}</b>`)) + btn('Ver quem paga', () => go('fora'), 'add'));
+  h += box(head('Sua conta no banco') + row('Saldo no fim do mês', brl(p.saldo)) + row('Quanto o saldo mudou no mês', `<b class="${cor(p.variacao)}">${brl(p.variacao)}</b>`) + '<div class="small">Pode ser diferente da sua sobra: aqui entram também os pagamentos por fora e os ajustes do saldo salvo.</div>');
+  const cats = Object.entries(p.cats).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]);
+  if (cats.length) h += box(head('Onde foi o seu dinheiro') + donut(cats));
+  h += box(head('Entrou x Gastou em ' + ano) + chart(meses.map(m => ({ l: m.l, in: Math.max(0, m.entrou), out: Math.max(0, m.gasto) }))));
+  h += box(head('Mês a mês') + `<div class="scroll"><table><tr><th>Mês</th><th>Entrou</th><th>Gasto</th><th>Sobra</th></tr>${meses.map(m => `<tr><td>${btn(m.l, () => { month = m.ym; render(); scrollTo(0, 0); }, 'link').replace('<button ', '<button style="min-height:0;margin:0;padding:0;width:auto" ')}</td><td>${money(m.entrou)}</td><td>${money(m.gasto)}</td><td class="${cor(m.sobra)}"><b>${money(m.sobra)}</b></td></tr>`).join('')}<tr><td><b>Ano</b></td>${['entrou', 'gasto', 'sobra'].map(k => `<td><b>${money(meses.reduce((s, m) => s + m[k], 0))}</b></td>`).join('')}</tr></table></div>`);
+  return h;
+}
+
 /* ---------- Comparar cartões ---------- */
 const cmp = { value: '', n: 1, date: '' };
 /* ---------- Mercado: dados oficiais buscados ao abrir o app ---------- */
@@ -602,7 +622,8 @@ function vParcelas() {
 /* ---------- Receitas ---------- */
 function editIncome(i) {
   form('Editar receita', [{ k: 'desc', label: 'Descrição', value: i.desc }, { k: 'value', label: 'Valor', type: 'money', value: i.value },
-    { k: 'date', label: 'Dia', type: 'date', value: i.date }, { k: 'accountId', label: 'Conta', type: 'select', value: i.accountId, options: opts(db.accounts) }],
+    { k: 'date', label: 'Dia', type: 'date', value: i.date }, { k: 'accountId', label: 'Conta', type: 'select', value: i.accountId, options: opts(db.accounts) },
+    { k: 'fora', label: 'É pagamento por fora (dinheiro de outra pessoa)', type: 'checkbox', value: receitaFora(i) }],
   o => { if (!need(o.value > 0 && o.date, 'Preencha valor e dia.')) return false; Object.assign(i, o); },
   () => { if (!sure('Remover esta receita?')) return false; db.incomes = db.incomes.filter(x => x !== i); });
 }
@@ -883,6 +904,7 @@ function vInicio() {
   if (neg) h += `<div class="box alert wide"><b>Atenção:</b> o saldo fica negativo em ${br(neg.date)} (${brl(neg.v)}). ${link('Ver o calendário', () => { month = neg.date.slice(0, 7); calDay = neg.date; go('calendario'); })}</div>`;
   h += `<div class="kpis wide">${[['Entra no mês', s.entrou, 'pos'], ['Sai no mês', s.saiu, ''], ['Falta te pagarem', s.fora.filter(f => f.date >= foraDesde(db)).reduce((t, f) => t + Math.max(0, f.v - got(f.key)), 0), ''], ['Sobra', s.sobra, s.sobra < 0 ? 'neg' : 'pos']].map(([t, v, c]) => `<div class="box"><span class="small">${t}</span><b class="${c}">${brl(v)}</b></div>`).join('')}</div>`;
   const pct = s.entrou ? Math.round(Math.max(0, s.saiu - s.marcado) / s.entrou * 100) : 0;
+  h += btn('Painel do mês: o que é seu, mês a mês', () => { month = ym; go('painel'); }, 'pri wide');
   h += bloco('como', box(head('Como está o mês') + (s.entrou ? `<p class="lead">De cada R$ 100 que entram, <b>R$ ${pct}</b> são gastos seus.</p>${bar(Math.max(0, s.saiu - s.marcado), s.entrou, pct <= 70 ? 'Folga boa' : pct <= 100 ? 'Atenção: pouca folga' : 'Gastando mais do que entra')}` : '<p class="lead">Nenhuma entrada lançada neste mês.</p>') + (db.meta ? `<div class="small">${s.sobra >= db.meta ? '✓ Meta de sobra atingida' : 'Faltam ' + brl(db.meta - s.sobra) + ' para a meta de sobra'}</div>` : '')));
   h += bloco('proximos', box(head('Próximos 15 dias', link('Calendário', () => go('calendario'))) + (up.map(e => `<div class="row"><span class="date"><b>${e.date.slice(8)}</b>${MES[+e.date.slice(5, 7) - 1].slice(0, 3)}</span><span>${esc(e.desc)}</span><span>${brl(-e.v)}</span></div>`).join('') || '<div class="small">Nada a pagar.</div>') + (best ? `<div class="best"><span>Para comprar hoje use o <b>${esc(best.c.name)}</b>: só paga em ${br(best.due)}.</span></div>` : '') + btn('Me avisar um dia antes (calendário)', exportIcs, 'add')));
   const months = Array.from({ length: 6 }, (_, i) => { const m = addM(ym, i), x = monthSummary(db, m); return { l: MES[+m.slice(5) - 1].slice(0, 3), in: x.entrou, out: x.saiu, v: balance(db, dayIn(m, 31), null, ev) }; });
@@ -1018,7 +1040,7 @@ function tour() {
 }
 
 /* ---------- Menu e Ajustes ---------- */
-const GRUPOS = [['Dia a dia', ['lancar', 'receitas', 'saldo', 'cartoes', 'comparar', 'parcelas', 'conferir', 'extrato', 'fixas']], ['Planejar', ['calendario', 'planejar', 'fora', 'mercado']], ['Análises', ['inicio', 'resumo', 'fluxo', 'ano']], ['App', ['aprender', 'ajustes']]];
+const GRUPOS = [['Dia a dia', ['lancar', 'receitas', 'saldo', 'cartoes', 'comparar', 'parcelas', 'conferir', 'extrato', 'fixas']], ['Planejar', ['calendario', 'planejar', 'fora', 'mercado']], ['Análises', ['painel', 'inicio', 'resumo', 'fluxo', 'ano']], ['App', ['aprender', 'ajustes']]];
 function vMenu() {
   return '<h1>Menu</h1>' + GRUPOS.map(([g, ids]) => `<h2>${g}</h2><div class="menu">` + ids.map(id => btn(svg(id) + PAGES.find(p => p[0] === id)[1], () => go(id))).join('') + '</div>').join('') + btn(svg('cadeado') + ' Bloquear o app', lockScreen, 'add lockbtn');
 }
@@ -1083,11 +1105,11 @@ function valid(o) {
 /* ---------- base ---------- */
 const ICONS = { fatura: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6', parcelas: 'M4 6h16M4 12h11M4 18h6', conferir: 'M4 6h16v12H4zM4 10h16M8 15l2 2 4-4', cadeado: 'M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3', olho: 'M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6', fechado: 'M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6zM4 20L20 4', inicio: 'M4 11l8-7 8 7M6 10v10h12V10', extrato: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', lancar: 'M12 5v14M5 12h14', cartoes: 'M3 6h18v12H3zM3 10h18', receitas: 'M12 3v12M7 10l5 5 5-5M4 20h16',
   saldo: 'M4 7h15v12H4zM4 7l11-3v3M15 13h1', fixas: 'M5 5h14v15H5zM5 10h14M8 3v4M16 3v4', resumo: 'M5 20v-7M12 20V4M19 20v-11', menu: 'M4 7h16M4 12h16M4 17h16',
-  comparar: 'M7 4v16M17 4v16M4 8h6M14 16h6', mercado: 'M4 4v16h16M8 15l3-4 3 2 5-6', calendario: 'M5 5h14v15H5zM5 10h14M9 14h.01M15 14h.01', planejar: 'M12 3a9 9 0 1 0 9 9M12 7a5 5 0 1 0 5 5M12 12l7-7', fora: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6M3 20c0-4 3-6 6-6s6 2 6 6M17 8v6M14 11h6',
+  comparar: 'M7 4v16M17 4v16M4 8h6M14 16h6', painel: 'M4 4h7v7H4zM13 4h7v4h-7zM13 11h7v9h-7zM4 14h7v6H4z', mercado: 'M4 4v16h16M8 15l3-4 3 2 5-6', calendario: 'M5 5h14v15H5zM5 10h14M9 14h.01M15 14h.01', planejar: 'M12 3a9 9 0 1 0 9 9M12 7a5 5 0 1 0 5 5M12 12l7-7', fora: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6M3 20c0-4 3-6 6-6s6 2 6 6M17 8v6M14 11h6',
   fluxo: 'M4 5h16v14H4zM4 10h16M10 5v14', ano: 'M4 19l5-6 4 3 7-9', aprender: 'M12 6c-3-2-6-2-8-1v13c2-1 5-1 8 1 3-2 6-2 8-1V5c-2-1-5-1-8 1zM12 6v13', ajustes: 'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4' };
 const svg = id => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[id]}"/></svg>`;
 const PAGES = [['inicio', 'Início', vInicio], ['extrato', 'Extrato', vExtrato], ['lancar', 'Despesa', vLancar], ['receitas', 'Receita', vReceitas], ['cartoes', 'Cartões', vCartoes], ['comparar', 'Comparar', vComparar], ['mercado', 'Mercado', vMercado], ['fatura', 'Faturas', vFatura], ['parcelas', 'Parceladas', vParcelas], ['conferir', 'Conferir limite', vConferir], ['saldo', 'Saldo', vSaldo], ['fixas', 'Fixas', vFixas],
-  ['calendario', 'Calendário', vCalendario], ['planejar', 'Planejar', vPlanejar], ['resumo', 'Resumo', vResumo], ['fora', 'Por Fora', vFora], ['fluxo', 'Fluxo diário', vFluxo], ['ano', 'Ano', vAno], ['aprender', 'Aprender', vAprender], ['ajustes', 'Ajustes', vAjustes], ['menu', 'Menu', vMenu]];
+  ['calendario', 'Calendário', vCalendario], ['planejar', 'Planejar', vPlanejar], ['painel', 'Painel', vPainel], ['resumo', 'Resumo', vResumo], ['fora', 'Por Fora', vFora], ['fluxo', 'Fluxo diário', vFluxo], ['ano', 'Ano', vAno], ['aprender', 'Aprender', vAprender], ['ajustes', 'Ajustes', vAjustes], ['menu', 'Menu', vMenu]];
 const PHONE = ['inicio', 'extrato', 'lancar', 'cartoes', 'menu'];
 const CORES = [['verde', 'Verde'], ['azul', 'Azul'], ['roxo', 'Roxo'], ['grafite', 'Grafite']];
 const tema = () => db.prefs.tema || (db.prefs.dark ? 'dark' : 'light');
