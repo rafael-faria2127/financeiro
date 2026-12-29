@@ -66,6 +66,22 @@ let enableBio = () => {
   };
   d.showModal();
 };
+/* oferece a digital logo depois de entrar com a senha */
+async function offerBio() {
+  const no = BIO + '_nao';
+  if (bio() || localStorage.getItem(no) || location.protocol !== 'https:') return;
+  const has = await window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable?.().catch(() => false);
+  const d = $('#dlg'); if (!has || locked) return;
+  if (d.open) return d.addEventListener('close', () => offerBio(), { once: true });
+  d.innerHTML = '<h2 style="margin-top:0">Entrar com a digital?</h2><p class="small">Na próxima vez, é só tocar o dedo. Quem souber o PIN ou o desenho da tela do celular também consegue entrar.</p><button type="button" class="pri" id="yes">Ativar digital</button><div class="acts"><button type="button" id="no">Agora não</button></div>';
+  d.querySelector('#no').onclick = () => { localStorage.setItem(no, '1'); d.close(); };
+  d.querySelector('#yes').onclick = async () => {
+    d.close(); picking = Date.now();
+    try { await bioCreate(secret); picking = 0; render(); toast('Digital ativada'); }
+    catch (x) { picking = 0; alert('Não deu para ativar a digital neste navegador ou aparelho. A senha continua funcionando.'); }
+  };
+  d.showModal();
+}
 function lockScreen() {
   locked = true; window.onLock?.(); secret = null; key = null; db = blank(); shown = []; q = ''; exp = newExp(); inc = newInc(); tab = 'inicio';
   const d = $('#dlg'); if (d.open) d.close(); d.innerHTML = '';
@@ -96,7 +112,7 @@ function lockScreen() {
       if (++tries >= 5) waitUntil = Date.now() + 30000 * (tries - 4);
       return err(window.crypto && crypto.subtle ? 'Senha incorreta.' : 'Este navegador não permite proteger com senha. Abra pelo endereço do app.');
     }
-    tries = 0; locked = false; seen = Date.now(); el.hidden = true; el.innerHTML = ''; boot();
+    tries = 0; locked = false; seen = Date.now(); el.hidden = true; el.innerHTML = ''; boot(); offerBio();
   };
   const g = el.querySelector('#dig');
   if (g) g.onclick = async () => {
