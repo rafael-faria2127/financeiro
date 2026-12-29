@@ -336,7 +336,8 @@ function painelMes(db, ym) {
   // dinheiro dos outros que ainda está com você no fim do mês (negativo: você adiantou)
   const ate = dayIn(ym, 31), desde = foraDesde(db), janela = l => l.filter(x => x.date >= desde && x.date <= ate);
   const guardado = soma(janela(pagos)) - soma(janela(itens).filter(ehFora));
-  return { entrou, gasto, sobra: entrou - gasto, entrouTotal, gastoTotal: s.saiu, foraMes, recebido, guardado, cats, saldo: s.fim, variacao: s.sobra };
+  // a sobra é a mesma do Início (mudança do saldo); o que não vem de entradas e gastos fica em "ajuste"
+  return { entrou, gasto, sobra: s.sobra, ajuste: s.sobra - (entrou - gasto), entrouTotal, gastoTotal: s.saiu, foraMes, recebido, guardado, cats, saldo: s.fim, variacao: s.sobra };
 }
 /* Sobra real: saldo no fim do mês menos o saldo no fim do mês anterior */
 function realMonth(db, ym, fora = [], now = today()) {

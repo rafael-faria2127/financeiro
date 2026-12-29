@@ -432,13 +432,13 @@ function vPainel() {
   const meses = MES.map((n, i) => { const ym = `${ano}-${pad(i + 1)}`; return { ym, l: n.slice(0, 3), ...painelMes(db, ym) }; });
   const cor = v => v < 0 ? 'neg' : 'pos';
   let h = '<h1>Painel do mês</h1>' + monthNav() + help('Aqui conta só o que é seu. Como na sua planilha, a parcela por fora do mês sai das entradas e das saídas. Se alguém paga adiantado, o resto continua na sua entrada e no saldo, rendendo, e aparece em Dinheiro dos outros. Faturas contam no mês do vencimento.');
-  h += `<div class="hero">${p.sobra < 0 ? 'Faltou para você' : 'Sobrou para você'}<b class="big">${brl(p.sobra)}</b>Entrou ${brl(p.entrou)} · Gastou ${brl(p.gasto)}</div>`;
+  h += `<div class="hero">${p.sobra < 0 ? 'Faltou para você' : 'Sobrou para você'}<b class="big">${brl(p.sobra)}</b>Entrou ${brl(p.entrou)} · Gastou ${brl(p.gasto)}${p.ajuste ? ' · Ajuste ' + brl(p.ajuste) : ''}</div>`;
   h += box(head('Seu gasto') + row('Tudo o que sai no mês', brl(p.gastoTotal)) + row('Parcelas e compras por fora', '− ' + brl(p.foraMes)) + row('<b>Gasto seu</b>', `<b>${brl(p.gasto)}</b>`));
   h += box(head('Seu dinheiro que entrou') + row('Tudo o que entra no mês', brl(p.entrouTotal)) + row('Parcelas por fora do mês', '− ' + brl(p.foraMes)) + row('<b>Entrada sua</b>', `<b>${brl(p.entrou)}</b>`));
   const r = p.guardado > 0 ? rendimento(p.guardado, dayIn(month, 1), dayIn(addM(month, 1), 1), taxas()).liquido : 0;
   h += box(head('Dinheiro dos outros') + (p.guardado >= 0 ? row('Guardado com você no fim do mês<br><span class="small">adiantado para as próximas parcelas</span>', `<b>${brl(p.guardado)}</b>`) + (r ? row('Pode render no mês (estimativa)', `<b class="pos">${brl(r)}</b>`) : '')
     : row('Você adiantou e ainda falta receber', `<b class="neg">${brl(-p.guardado)}</b>`)) + btn('Ver quem paga', () => go('fora'), 'add'));
-  h += box(head('Sua conta no banco') + row('Saldo no fim do mês', brl(p.saldo)) + row('Quanto o saldo mudou no mês', `<b class="${cor(p.variacao)}">${brl(p.variacao)}</b>`) + '<div class="small">Pode ser diferente da sua sobra: aqui entram também os ajustes do saldo salvo e a data em que cada conta foi paga.</div>');
+  h += box(head('Sua conta no banco') + row('Saldo no fim do mês', brl(p.saldo)) + (p.ajuste ? row('Ajuste (saldo salvo ou data do pagamento)', `<b class="${cor(p.ajuste)}">${brl(p.ajuste)}</b>`) : '') + '<div class="small">A sobra é quanto o saldo mudou no mês. O ajuste é a diferença entre isso e Entrou menos Gastou.</div>');
   const cats = Object.entries(p.cats).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]);
   if (cats.length) h += box(head('Onde foi o seu dinheiro') + donut(cats));
   h += box(head('Entrou x Gastou em ' + ano) + chart(meses.map(m => ({ l: m.l, in: Math.max(0, m.entrou), out: Math.max(0, m.gasto) }))));
