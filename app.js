@@ -445,7 +445,7 @@ function editCard(c) {
     // uma troca anterior que já valeu continua valendo depois de uma nova
     if (c && antigo && o.salto !== antigo && today().slice(0, 7) >= antigo) o.saltos = [...new Set([...(c.saltos || []), antigo])];
     if (c && (+o.due !== +c.due || +o.best !== +c.best || o.antes !== (c.antes || 0))) fixarParcelas(db, c, today());
-    const mudouDia = c && +o.due !== +c.due;
+    const mudouDia = c && (+o.due !== +c.due || (o.openDue || '') !== (c.openDue || ''));
     o.openFrom = !(o.openDue && o.openClose) ? '' : c && c.openDue === o.openDue && c.openClose === o.openClose && !!c.pula === o.pula ? c.openFrom || '' : dayIn(addM(o.openClose.slice(0, 7), o.pula ? -2 : -1), Number(o.openClose.slice(8)));
     if (c) Object.assign(c, o); else db.cards.push({ id: uid(), ...o });
     // fatura deste mês em diante já paga acompanha o dia novo, para não abrir outra no mesmo mês
