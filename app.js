@@ -282,7 +282,7 @@ function parcHtml() {
   const first = invoiceDue(card, exp.date), o = taxas(), todos = compararCartoes(db, total, n, exp.date, o), meu = simular(card, total, n, exp.date, o), melhor = todos[0];
   if (melhor && melhor.c.id !== card.id && melhor.total > meu.total) lim += `<div class="best"><span>Contando cashback e rendimento, o <b>${esc(melhor.c.name)}</b> deixa ${brl(melhor.total - meu.total)} a mais.</span></div>`;
   lim += box(row('Rendimento líquido até quitar', `<b class="pos">${brl(meu.liquido)}</b>`) + (meu.cb ? row('Cashback (desconto nas próximas faturas)', `<b class="pos">${brl(meu.cb)}</b>`) : '') + row('Sobra para você', `<b class="pos">${brl(meu.total)}</b>`) + row('Último pagamento', `${br(meu.ultimo)} (${MES[+meu.ultimo.slice(5, 7) - 1]})`));
-  return lim + box(split(total, n).map((v, i) => row(`${i + 1}/${n} · fatura ${br(semMesPulado(card, i ? dayIn(addM(first.slice(0, 7), i), card.due) : first))}`, brl(v))).join(''));
+  return lim + box(split(total, n).map((v, i) => row(`${i + 1}/${n} · fatura ${br(faturaDe(card, first, i))}`, brl(v))).join(''));
 }
 function recentes() {
   const seen = new Set();
@@ -438,6 +438,10 @@ function editCard(c) {
     if (!need(Number.isInteger(o.antes) && o.antes >= 0 && o.antes <= 25, 'Dias antes do vencimento: de 1 a 25 (ou vazio).')) return false;
     /* a fatura aberta começou cerca de dois meses antes do melhor dia que a encerra */
     o.best = o.best || (c && c.best) || 1;
+    const antigo = c ? mesSalto(c) : '', novo = o.pula && o.openDue ? addM(o.openDue.slice(0, 7), -1) : '';
+    // depois que a primeira fatura nova venceu, o mês pulado fica gravado: só um novo dia de vencimento troca
+    const gravado = antigo && today() > dayIn(addM(antigo, 1), c.due) && !(novo && +o.due !== +c.due);
+    o.salto = gravado ? antigo : !o.pula ? '' : novo || antigo;
     o.openFrom = !(o.openDue && o.openClose) ? '' : c && c.openDue === o.openDue && c.openClose === o.openClose && !!c.pula === o.pula ? c.openFrom || '' : dayIn(addM(o.openClose.slice(0, 7), o.pula ? -2 : -1), Number(o.openClose.slice(8)));
     if (c) Object.assign(c, o); else db.cards.push({ id: uid(), ...o });
     applyDue(db);
@@ -748,9 +752,17 @@ function vParcelas() {
     return { e, l, pagas: pagas.length, falta };
   }).sort((a, b) => b.e.date.localeCompare(a.e.date));
   const abertas = compras.filter(x => x.falta > 0), lista = quitadas ? compras.filter(x => x.falta <= 0) : abertas;
-  let h = '<h1>Compras parceladas</h1>' + box(row('<b>Ainda falta pagar</b>', `<b class="big-lim">${brl(abertas.reduce((s, x) => s + x.falta, 0))}</b>`) + `<div class="small">${abertas.length} ${abertas.length === 1 ? 'compra em andamento' : 'compras em andamento'}</div>`);
+  const o = taxas(), hoje = today();
+  compras.forEach(x => { x.card = by(db.cards, x.e.cardId); const liquidas = x.l.map(c => ({ ...c, v: c.v + db.expenses.filter(r => r.refund && r.ref === c.key).reduce((s, r) => s + r.value, 0) })); x.g = ganhoParcelas(x.card, liquidas, hoje, o); });
+  const soma = (l, f) => l.reduce((s, x) => s + f(x), 0);
+  let h = '<h1>Compras parceladas</h1>' + box(row('<b>Ainda falta pagar</b>', `<b class="big-lim">${brl(soma(abertas, x => x.falta))}</b>`) + `<div class="small">${abertas.length} ${abertas.length === 1 ? 'compra em andamento' : 'compras em andamento'}</div>`
+    + row('Cashback total', `<b class="pos">${brl(soma(compras, x => x.g.cashback))}</b>`) + row('Rendimento possível até quitar', `<b class="pos">${brl(soma(abertas, x => x.g.rend))}</b>`) + row('<b>Ganho possível</b>', `<b class="pos">${brl(soma(compras, x => x.g.cashback) + soma(abertas, x => x.g.rend))}</b>`)
+    + '<div class="small">Rendimento líquido estimado, se o dinheiro das parcelas em aberto ficar aplicado de hoje até cada vencimento. O cashback vale só para compras lançadas a partir de 30/12/2026 às 13h43. Nas compras que outra pessoa paga, o rendimento só existe se ela te entregar o dinheiro antes do vencimento.</div>');
+  const porCartao = [...new Set(compras.filter(x => x.falta > 0 || x.g.cashback).map(x => x.e.cardId))];
+  if (porCartao.length) h += '<h2>Por cartão</h2>' + porCartao.map(id => { const l = abertas.filter(x => x.e.cardId === id), card = by(db.cards, id);
+    return box(row(`<b>${esc(nameOf(db.cards, id))}</b><br><span class="small">${card ? 'vence dia ' + card.due + ' · ' + (card.cb ? esc(String(card.cb).replace('.', ',')) + '% de cashback' : 'sem cashback') : ''}</span>`, `<b>${brl(soma(l, x => x.falta))}</b><br><span class="small">falta pagar</span>`) + row('Cashback', brl(soma(compras.filter(x => x.e.cardId === id), x => x.g.cashback))) + row('Rendimento possível', brl(soma(l, x => x.g.rend)))); }).join('') + '<h2>Compras</h2>';
   h += chips([['a', 'Em andamento'], ['q', 'Quitadas']], quitadas ? 'q' : 'a', v => quitadas = v === 'q');
-  h += lista.map(({ e, l, pagas, falta }) => box(`${row(`<b>${esc(e.desc || e.cat)}</b><br><span class="small">${esc(nameOf(db.cards, e.cardId))} · ${dm(e.date)}${e.personId ? ' · ' + esc(nameOf(db.people, e.personId)) + ' paga' : ''}</span>`, `<b>${brl(e.value)}</b><br><span class="small">${e.n}x de ${brl(l.length ? l[l.length - 1].v : 0)}</span>`)}${bar(pagas, l.length, `${pagas} de ${l.length} pagas · falta ${brl(falta)}`, true)}<div class="acts">${btn('Ver parcelas', () => verParcelas(e))}${btn('Editar', () => editExpense(e))}</div>`)).join('')
+  h += lista.map(({ e, l, pagas, falta, g }) => box(`${row(`<b>${esc(e.desc || e.cat)}</b><br><span class="small">${esc(nameOf(db.cards, e.cardId))} · ${dm(e.date)}${e.personId ? ' · ' + esc(nameOf(db.people, e.personId)) + ' paga' : ''}</span>`, `<b>${brl(e.value)}</b><br><span class="small">${e.n}x de ${brl(l.length ? l[l.length - 1].v : 0)}</span>`)}${bar(pagas, l.length, `${pagas} de ${l.length} pagas · falta ${brl(falta)}`, true)}${g.proxima ? row('Próxima parcela', 'fatura ' + br(g.proxima)) + row('Última parcela', 'fatura ' + br(g.ultima)) : ''}${row('Cashback', brl(g.cashback))}${g.proxima ? row('Rendimento possível', brl(g.rend)) + row('<b>Ganho possível</b>', `<b class="pos">${brl(g.total)}</b>`) : ''}<div class="acts">${btn('Ver parcelas', () => verParcelas(e))}${btn('Editar', () => editExpense(e))}</div>`)).join('')
     || box(quitadas ? 'Nenhuma compra quitada ainda.' : 'Nenhuma compra parcelada em andamento. Lance uma despesa no crédito com 2 parcelas ou mais.');
   return h + sugestoes();
 }

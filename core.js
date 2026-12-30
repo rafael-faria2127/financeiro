@@ -24,8 +24,18 @@ function invoiceDue(card, d) {
 }
 /* Melhor dia de compra ligado à fatura que vence no mês ym (usa os dias antes do vencimento) */
 const melhorDia = (card, ym) => new Date(Date.parse(dayIn(ym, card.due)) - card.antes * 864e5).toISOString().slice(0, 10);
-/* Mês pulado por troca de vencimento: o que cairia nele vai para a fatura aberta */
-const semMesPulado = (card, due) => card.pula && card.openDue && due.slice(0, 7) === addM(card.openDue.slice(0, 7), -1) ? card.openDue : due; // só o mês anterior à fatura aberta
+/* Mês pulado por troca de vencimento: não existe fatura nele */
+const mesSalto = card => card.salto || (card.pula && card.openDue ? addM(card.openDue.slice(0, 7), -1) : '');
+/* Fatura da parcela i. O que começou até o mês pulado anda um mês para frente a partir dele, uma parcela por fatura.
+   "pulo" é quantas vezes a compra foi jogada para frente; também não para no mês pulado. */
+function faturaDe(card, first, i, pulo = 0) {
+  const salto = mesSalto(card), ini = first.slice(0, 7);
+  let m = addM(ini, i), mudou = i > 0;
+  if (salto && ini <= salto && m >= salto) { m = addM(m, 1); mudou = true; }
+  if (pulo) { const de = m; m = addM(m, pulo); mudou = true; if (salto && de < salto && m >= salto) m = addM(m, 1); }
+  if (!mudou) return first;
+  return (card.openDue || '').startsWith(m) ? card.openDue : dayIn(m, card.due);
+}
 function dueNormal(card, d) {
   if (card.openClose && card.openDue && d < card.openClose && d >= (card.openFrom || '0000')) return card.openDue;
   if (card.antes > 0) { // o melhor dia é "antes" dias antes do vencimento, então muda com o tamanho do mês
@@ -66,19 +76,16 @@ function cardCharges(db) {
     const card = byId[e.cardId]; if (!card) return;
     let first = e.invMonth ? (e.refund && (card.openDue || '').startsWith(e.invMonth) ? card.openDue : dayIn(e.invMonth, card.due)) : invoiceDue(card, e.date);
     const pulo = (db.moved || {})[e.id]; // jogada para frente
-    if (pulo) first = dayIn(addM(first.slice(0, 7), pulo), card.due);
     split(e.value, e.n || 1).forEach((v, i) => out.push({
-      key: `${e.id}:${i}`, cardId: card.id, due: i ? dayIn(addM(first.slice(0, 7), i), card.due) : first,
+      key: `${e.id}:${i}`, cardId: card.id, due: faturaDe(card, first, i, pulo),
       v, desc: e.desc || e.cat, cat: e.cat, personId: e.personId, refund: e.refund, ref: e.ref, part: e.n > 1 ? `${i + 1}/${e.n}` : '', exp: e.id, ts: e.ts, buy: e.date }));
   });
   db.fixed.filter(f => f.mode === 'cartao' && byId[f.cardId]).forEach(f => fixedMonths(f, until).forEach(ym => {
     const v = fixedValue(f, ym); if (v == null) return;
     const key = `fix:${f.id}:${ym}`, card = byId[f.cardId], pulo = (db.moved || {})[key];
     let due = invoiceDue(card, dayIn(ym, f.day));
-    if (pulo) due = dayIn(addM(due.slice(0, 7), pulo), card.due);
-    out.push({ key, cardId: f.cardId, due, v, desc: f.name, cat: 'Fixa', part: '', ts: 0, buy: dayIn(ym, f.day) });
+    out.push({ key, cardId: f.cardId, due: faturaDe(card, due, 0, pulo), v, desc: f.name, cat: 'Fixa', part: '', ts: 0, buy: dayIn(ym, f.day) });
   }));
-  out.forEach(c => c.due = semMesPulado(byId[c.cardId], c.due));
   return out;
 }
 /* limite tomado: tudo em aberto, menos assinatura no cartão que ainda não foi cobrada */
@@ -143,7 +150,7 @@ function aplicarCashback(db, map, get, done, cobrancas) {
     let key = `cbk:${card.id}:${ym}`;
     for (let n = 2; done.has(key); n++) key = `cbk:${card.id}:${ym}:${n}`;
     const prox = addM(ym, 1);
-    const alvo = [...map.values()].find(x => x.cardId === card.id && x.due.slice(0, 7) === prox) || get(card.id, semMesPulado(card, dayIn(prox, card.due)));
+    const alvo = [...map.values()].find(x => x.cardId === card.id && x.due.slice(0, 7) === prox) || get(card.id, faturaDe(card, dayIn(prox, card.due), 0));
     alvo.items.push({ key, cardId: card.id, due: alvo.due, v: -v, desc: `${v < 0 ? 'Estorno de cashback' : 'Cashback das compras'} de ${ym.slice(5)}/${ym.slice(0, 4)}`, cat: 'Cashback', part: '', ts: 0, cbk: true, de: base.map(c => c.key) });
     alvo.total -= v; alvo.open -= v;
   });
@@ -186,7 +193,7 @@ const aliquota = (o, dias) => o.ir === 'nao' ? 0 : o.ir === 'fonte' || dias <= 1
 /* Vencimentos da compra: data da fatura e data em que o banco paga (próximo dia útil) */
 function vencimentos(card, data, n) {
   const first = invoiceDue(card, data);
-  return Array.from({ length: n }, (_, i) => { const fatura = semMesPulado(card, i ? dayIn(addM(first.slice(0, 7), i), card.due) : first); return { fatura, due: proxUtil(fatura) }; });
+  return Array.from({ length: n }, (_, i) => { const fatura = faturaDe(card, first, i); return { fatura, due: proxUtil(fatura) }; });
 }
 /* O valor da compra fica rendendo nos dias úteis e a parcela sai em cada vencimento.
    o.composto: o rendimento também rende; sem isso, rende só o que ainda falta pagar. */
@@ -206,6 +213,13 @@ function simular(card, valor, n, data, o = REND) {
   const bruto = Math.round(acum), iofR = Math.min(bruto, Math.round(iof)), ir = Math.round((bruto - iofR) * aliq / 100), liquido = bruto - iofR - ir;
   return { c: card, parcelas, due: parcelas[0].due, days: parcelas[0].dias, ultimo: parcelas[parcelas.length - 1].due, creditoFinal: cbAnt,
     bruto, iof: iofR, ir, aliq, liquido, cb, total: liquido + cb, du: parcelas.reduce((s, p) => s + p.du, 0) };
+}
+/* Compra parcelada já lançada: cashback das parcelas que valem e o que as parcelas em aberto ainda rendem até cada vencimento */
+function ganhoParcelas(card, parcelas, hoje, o = REND) {
+  const abertas = card ? parcelas.filter(c => !c.paid) : [];
+  const cashback = card ? Math.round(parcelas.filter(c => cbElegivel(card, c)).reduce((s, c) => s + c.v, 0) * (card.cb || 0) / 100) : 0;
+  const rend = abertas.reduce((s, c) => s + rendimento(c.v, hoje, proxUtil(c.due), o).liquido, 0);
+  return { cashback, rend, total: cashback + rend, proxima: abertas.length ? abertas[0].due : '', ultima: parcelas.length ? parcelas[parcelas.length - 1].due : '' };
 }
 /* Qual cartão deixa mais dinheiro no bolso, ou mais prazo para pagar (prioridade 'prazo') */
 function compararCartoes(db, valor, n, data, o = { ...REND, ...db.rend }, prioridade = 'ganho') {
@@ -237,7 +251,7 @@ function parcelasComMensalidade(card, data, n, primeira) { // primeira = vencime
   const desde = card && data ? feeDesde(card) : '';
   if (!desde) return [];
   const first = primeira || invoiceDue(card, data);
-  return Array.from({ length: n }, (_, i) => ({ i: i + 1, due: semMesPulado(card, i ? dayIn(addM(first.slice(0, 7), i), card.due) : first) })).filter(p => p.due.slice(0, 7) >= desde);
+  return Array.from({ length: n }, (_, i) => ({ i: i + 1, due: faturaDe(card, first, i) })).filter(p => p.due.slice(0, 7) >= desde);
 }
 /* O que depende do total da fatura do mês (centavos): mensalidade e cashback por faixa, em um ano */
 function extrasAno(card, porFatura, meses = 12) { // meses = quantos do ano já cobram mensalidade
@@ -526,4 +540,4 @@ function merge3(base, mine, theirs) {
   out.prefs = mine.prefs;
   return out;
 }
-if (typeof module !== 'undefined') module.exports = { painelMes, receitaFora, cbElegivel, cbValeDia, feriados, ehUtil, proxUtil, simular, aVista, estrategia, taxaDia, diasUteis, rendimento, compararCartoes, REND, findInstallments, joinInstallments, foraDesde, netRefunds, pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
+if (typeof module !== 'undefined') module.exports = { ganhoParcelas, mesSalto, faturaDe, painelMes, receitaFora, cbElegivel, cbValeDia, feriados, ehUtil, proxUtil, simular, aVista, estrategia, taxaDia, diasUteis, rendimento, compararCartoes, REND, findInstallments, joinInstallments, foraDesde, netRefunds, pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
