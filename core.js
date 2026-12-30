@@ -60,14 +60,14 @@ function cardCharges(db) {
     if (pulo) first = dayIn(addM(first.slice(0, 7), pulo), card.due);
     split(e.value, e.n || 1).forEach((v, i) => out.push({
       key: `${e.id}:${i}`, cardId: card.id, due: i ? dayIn(addM(first.slice(0, 7), i), card.due) : first,
-      v, desc: e.desc || e.cat, cat: e.cat, personId: e.personId, refund: e.refund, ref: e.ref, part: e.n > 1 ? `${i + 1}/${e.n}` : '', exp: e.id, ts: e.ts }));
+      v, desc: e.desc || e.cat, cat: e.cat, personId: e.personId, refund: e.refund, ref: e.ref, part: e.n > 1 ? `${i + 1}/${e.n}` : '', exp: e.id, ts: e.ts, buy: e.date }));
   });
   db.fixed.filter(f => f.mode === 'cartao' && byId[f.cardId]).forEach(f => fixedMonths(f, until).forEach(ym => {
     const v = fixedValue(f, ym); if (v == null) return;
     const key = `fix:${f.id}:${ym}`, card = byId[f.cardId], pulo = (db.moved || {})[key];
     let due = invoiceDue(card, dayIn(ym, f.day));
     if (pulo) due = dayIn(addM(due.slice(0, 7), pulo), card.due);
-    out.push({ key, cardId: f.cardId, due, v, desc: f.name, cat: 'Fixa', part: '', ts: 0 });
+    out.push({ key, cardId: f.cardId, due, v, desc: f.name, cat: 'Fixa', part: '', ts: 0, buy: dayIn(ym, f.day) });
   }));
   return out;
 }
@@ -80,7 +80,7 @@ function limitUsed(db, cardId, now, all = invoices(db)) {
       const [, id, ym] = c.key.split(':'), f = db.fixed.find(x => String(x.id) === id);
       if (f && dayIn(ym, f.day) > now) return;
     }
-    s += c.v;
+    if (!c.cbk) s += c.v; // o desconto de cashback só libera limite depois de pago
   }));
   return s;
 }
@@ -93,7 +93,7 @@ const moveKey = c => c.key.startsWith('fix:') ? c.key : c.key.slice(0, c.key.las
 /* Joga o que está em aberto numa fatura para a do mês seguinte (as parcelas seguintes vão junto) */
 function pushInvoice(db, cardId, ym, fromNowOn) {
   const card = db.cards.find(c => c.id === cardId), next = addM(ym, 1);
-  const open = () => invoices(db).filter(i => i.cardId === cardId && i.due.slice(0, 7) === ym).flatMap(i => i.items.filter(c => !c.paid));
+  const open = () => invoices(db).filter(i => i.cardId === cardId && i.due.slice(0, 7) === ym).flatMap(i => i.items.filter(c => !c.paid && !c.cbk));
   if (fromNowOn && !(card.first > next)) card.first = next;
   db.moved = db.moved || {};
   new Set(open().map(moveKey)).forEach(k => db.moved[k] = (db.moved[k] || 0) + 1);
@@ -105,50 +105,140 @@ function pullInvoice(db, cardId, ym) {
   if (card.first === ym) delete card.first;
   keys.forEach(k => { if ((db.moved || {})[k]) { if (--db.moved[k] <= 0) delete db.moved[k]; } });
 }
-/* Cashback: % do cartão sobre a fatura paga dentro do prazo de validade */
-function cashback(card, items, date) {
-  if (!card || !(card.cb > 0) || (card.cbFrom && date < card.cbFrom) || (card.cbUntil && date > card.cbUntil)) return null;
-  const v = Math.round(Math.max(0, items.reduce((s, i) => s + i.v, 0)) * card.cb / 100);
-  return v ? { v, accountId: card.cbAcc || card.accountId, name: card.name } : null;
+/* Cashback: desconto na fatura seguinte, só em compras feitas a partir de 30/12/2026 às 13h43 (as já lançadas não valem) */
+const CB_DESDE = '2026-12-30', CB_TS = Date.parse('2026-12-30T13:43:00-03:00');
+const cbInicio = card => card.cbBuyFrom > CB_DESDE ? card.cbBuyFrom : CB_DESDE;
+const cbValeDia = (card, d) => !!card && card.cb > 0 && d >= cbInicio(card) && !(card.cbUntil && d > card.cbUntil);
+/* compra lançada precisa ter sido registrada depois do corte; assinatura no cartão vale a cobrança depois do dia do corte */
+const cbElegivel = (card, c) => !!c && !c.cbk && !!c.buy && cbValeDia(card, c.buy) && (c.key.startsWith('fix:') ? c.buy > CB_DESDE : (c.ts || 0) >= CB_TS);
+function aplicarCashback(db, map, get, done, cobrancas) {
+  const origem = new Map(), usados = new Set(), meses = new Map();
+  map.forEach(inv => inv.items.forEach(c => {
+    const o = !c.buy && cobrancas.get(c.key); // pagamento gravado por versão antiga não guarda o dia da compra
+    if (o) Object.assign(c, { buy: o.buy, ts: o.ts });
+    origem.set(c.key, c);
+    if (c.de) c.de.forEach(k => usados.add(k)); // compra que já gerou cashback pago não gera de novo
+  }));
+  map.forEach(inv => {
+    const k = inv.cardId + '|' + inv.due.slice(0, 7);
+    if (!meses.has(k)) meses.set(k, []);
+    meses.get(k).push(...inv.items);
+  });
+  [...meses.keys()].sort((a, b) => a.split('|')[1].localeCompare(b.split('|')[1])).forEach(k => {
+    const [cardId, ym] = k.split('|'), card = db.cards.find(c => c.id === cardId);
+    if (!card || !(card.cb > 0)) return;
+    const base = meses.get(k).filter(c => !usados.has(c.key) && cbElegivel(card, c.ref ? origem.get(c.ref) : c));
+    const v = Math.round(base.reduce((s, c) => s + c.v, 0) * card.cb / 100); // negativo: estorno de compra que já tinha gerado cashback
+    if (!v) return;
+    let key = `cbk:${card.id}:${ym}`;
+    for (let n = 2; done.has(key); n++) key = `cbk:${card.id}:${ym}:${n}`;
+    const prox = addM(ym, 1);
+    const alvo = [...map.values()].find(x => x.cardId === card.id && x.due.slice(0, 7) === prox) || get(card.id, dayIn(prox, card.due));
+    alvo.items.push({ key, cardId: card.id, due: alvo.due, v: -v, desc: `${v < 0 ? 'Estorno de cashback' : 'Cashback das compras'} de ${ym.slice(5)}/${ym.slice(0, 4)}`, cat: 'Cashback', part: '', ts: 0, cbk: true, de: base.map(c => c.key) });
+    alvo.total -= v; alvo.open -= v;
+  });
 }
 /* Feriados sem CDI (nacionais, carnaval, Sexta-feira Santa e Corpus Christi) */
+const FERIADOS = {};
 function feriados(y) {
+  if (FERIADOS[y]) return FERIADOS[y];
   const a = y % 19, b = Math.floor(y / 100), c = y % 100, h = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30;
   const l = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - h - c % 4) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
   const pascoa = Date.UTC(y, Math.floor((h + l - 7 * m + 114) / 31) - 1, (h + l - 7 * m + 114) % 31 + 1);
-  return new Set([...['01-01', '04-21', '05-01', '09-07', '10-12', '11-02', '11-15', '11-20', '12-25'].map(d => y + '-' + d),
+  return FERIADOS[y] = new Set([...['01-01', '04-21', '05-01', '09-07', '10-12', '11-02', '11-15', '11-20', '12-25'].map(d => y + '-' + d),
     ...[-48, -47, -2, 60].map(n => new Date(pascoa + n * 864e5).toISOString().slice(0, 10))]);
 }
+/* Dia útil bancário: não é sábado, domingo nem feriado nacional bancário */
+function ehUtil(d) {
+  const w = new Date(d + 'T00:00:00Z').getUTCDay();
+  return w !== 0 && w !== 6 && !feriados(+d.slice(0, 4)).has(d);
+}
+const somaDia = (d, n = 1) => new Date(Date.parse(d) + n * 864e5).toISOString().slice(0, 10);
+function proxUtil(d) { while (!ehUtil(d)) d = somaDia(d); return d; }
+/* dias úteis de "de" (inclusive) até "ate" (exclusive) */
 function diasUteis(de, ate) {
   let n = 0;
-  for (let t = Date.parse(de); t < Date.parse(ate); t += 864e5) {
-    const d = new Date(t), s = d.toISOString().slice(0, 10), w = d.getUTCDay();
-    if (w && w !== 6 && !feriados(d.getUTCFullYear()).has(s)) n++;
-  }
+  for (let d = de; d < ate; d = somaDia(d)) if (ehUtil(d)) n++;
   return n;
 }
+const taxaDia = o => Math.pow(1 + o.cdi / 100 * o.pct / 100, 1 / 252) - 1;
 const REND = { cdi: 13.65, cdiEm: '2026-12-23', pct: 100, ir: 'fonte', iof: true };
 /* Rendimento de um valor em centavos parado do dia "de" até o dia "ate" */
 function rendimento(valor, de, ate, o = REND) {
-  const dias = Math.max(0, diffDays(de, ate)), dia = (Math.pow(1 + o.cdi / 100, 1 / 252) - 1) * o.pct / 100;
+  const dias = Math.max(0, diffDays(de, ate)), dia = taxaDia(o);
   const bruto = valor * (Math.pow(1 + dia, diasUteis(de, ate)) - 1);
   const iof = o.iof && dias < 30 ? bruto * (dias ? Math.floor((30 - dias) * 100 / 30) : 100) / 100 : 0;
   const aliq = o.ir === 'nao' ? 0 : o.ir === 'fonte' || dias <= 180 ? 22.5 : dias <= 360 ? 20 : dias <= 720 ? 17.5 : 15;
   const ir = (bruto - iof) * aliq / 100;
   return { dias, bruto: Math.round(bruto), iof: Math.round(iof), ir: Math.round(ir), liquido: Math.round(bruto) - Math.round(iof) - Math.round(ir), aliq };
 }
-/* Qual cartão deixa mais dinheiro no bolso: rendimento até pagar + cashback */
-function compararCartoes(db, valor, n, data, o = { ...REND, ...db.rend }) {
-  return db.cards.filter(c => !c.off).map(card => {
-    const first = invoiceDue(card, data);
-    let rend = 0, cb = 0;
-    const parcelas = split(valor, n).map((v, i) => {
-      const due = i ? dayIn(addM(first.slice(0, 7), i), card.due) : first, r = rendimento(v, data, due, o), k = cashback(card, [{ v }], due);
-      rend += r.liquido; cb += k ? k.v : 0;
-      return { v, due, ...r, cb: k ? k.v : 0 };
+const aliquota = (o, dias) => o.ir === 'nao' ? 0 : o.ir === 'fonte' || dias <= 180 ? 22.5 : dias <= 360 ? 20 : dias <= 720 ? 17.5 : 15;
+/* Vencimentos da compra: data da fatura e data em que o banco paga (próximo dia útil) */
+function vencimentos(card, data, n) {
+  const first = invoiceDue(card, data);
+  return Array.from({ length: n }, (_, i) => { const fatura = i ? dayIn(addM(first.slice(0, 7), i), card.due) : first; return { fatura, due: proxUtil(fatura) }; });
+}
+/* O valor da compra fica rendendo nos dias úteis e a parcela sai em cada vencimento.
+   o.composto: o rendimento também rende; sem isso, rende só o que ainda falta pagar. */
+function simular(card, valor, n, data, o = REND) {
+  const dia = taxaDia(o), venc = vencimentos(card, data, n), vals = split(valor, n), tem = cbValeDia(card, data);
+  let resta = valor, saldo = valor, acum = 0, iof = 0, pesoIr = 0, peso = 0, antes = data, cbAnt = 0, cb = 0;
+  const parcelas = venc.map((x, i) => {
+    const du = diasUteis(antes, x.due), base = o.composto ? saldo : resta, rend = base * (Math.pow(1 + dia, du) - 1);
+    const v = vals[i], dias = diffDays(data, x.due), sozinho = v * (Math.pow(1 + dia, diasUteis(data, x.due)) - 1);
+    if (o.iof && dias < 30) iof += sozinho * (dias > 0 ? Math.floor((30 - dias) * 100 / 30) : 100) / 100;
+    pesoIr += sozinho * aliquota(o, dias); peso += sozinho;
+    const desconto = cbAnt; cbAnt = tem ? Math.round(v * card.cb / 100) : 0; cb += cbAnt;
+    acum += rend; resta -= v; saldo += rend - v; antes = x.due;
+    return { ...x, v, du, dias, rend, desconto, sai: v - desconto, resta, saldo: resta + acum + cb - cbAnt, cb: cbAnt };
+  });
+  const aliq = peso ? pesoIr / peso : aliquota(o, parcelas[parcelas.length - 1].dias);
+  const bruto = Math.round(acum), iofR = Math.min(bruto, Math.round(iof)), ir = Math.round((bruto - iofR) * aliq / 100), liquido = bruto - iofR - ir;
+  return { c: card, parcelas, due: parcelas[0].due, days: parcelas[0].dias, ultimo: parcelas[parcelas.length - 1].due, creditoFinal: cbAnt,
+    bruto, iof: iofR, ir, aliq, liquido, cb, total: liquido + cb, du: parcelas.reduce((s, p) => s + p.du, 0) };
+}
+/* Qual cartão deixa mais dinheiro no bolso, ou mais prazo para pagar (prioridade 'prazo') */
+function compararCartoes(db, valor, n, data, o = { ...REND, ...db.rend }, prioridade = 'ganho') {
+  const l = db.cards.filter(c => !c.off).map(card => simular(card, valor, n, data, o));
+  return l.sort(prioridade === 'prazo' ? (a, b) => b.days - a.days || b.total - a.total : (a, b) => b.total - a.total || b.days - a.days);
+}
+/* À vista com desconto x parcelado: os dois medidos no dia da última parcela */
+function aVista(valor, pct, melhor, data, o = REND) {
+  const desc = Math.round(valor * pct / 100), du = diasUteis(data, melhor.ultimo), dias = diffDays(data, melhor.ultimo);
+  const iof = o.iof && dias < 30 ? (dias > 0 ? Math.floor((30 - dias) * 100 / 30) : 100) / 100 : 0;
+  const fator = (Math.pow(1 + taxaDia(o), du) - 1) * (1 - iof) * (1 - aliquota(o, dias) / 100);
+  const sobraVista = desc + Math.round(desc * fator);
+  return { desc, sobraVista, sobraParc: melhor.total, dif: Math.abs(sobraVista - melhor.total), vista: sobraVista > melhor.total, minimo: melhor.total / (valor * (1 + fator)) * 100 };
+}
+/* Um ano de compras à vista no cartão, um pouco por dia: quanto rende usar um, dois ou todos */
+function estrategia(db, porMes, data, o = REND, prioridade = 'ganho') {
+  const cards = db.cards.filter(c => !c.off);
+  if (!cards.length || !(porMes > 0)) return null;
+  const ini = dayIn(addM(data.slice(0, 7), 1), 1), fim = dayIn(addM(ini.slice(0, 7), 12), 1), dias = [];
+  for (let d = ini; d < fim; d = somaDia(d)) dias.push(d);
+  const base = 1e6, m = cards.map(c => dias.map(d => { const r = simular(c, base, 1, d, o); return { g: r.total / base, p: r.days }; }));
+  const melhor = (ids, k) => ids.reduce((a, b) => (prioridade === 'prazo' ? m[b][k].p - m[a][k].p || m[b][k].g - m[a][k].g : m[b][k].g - m[a][k].g || m[b][k].p - m[a][k].p) > 0 ? b : a);
+  const porDia = porMes * 12 / dias.length;
+  const avalia = ids => {
+    let ganho = 0, prazo = 0;
+    dias.forEach((d, k) => { const i = melhor(ids, k); ganho += m[i][k].g * porDia; prazo += m[i][k].p; });
+    return { cards: ids.map(i => cards[i]), ganho: Math.round(ganho), prazo: Math.round(prazo / dias.length) };
+  };
+  const ordena = l => l.sort((a, b) => prioridade === 'prazo' ? b.prazo - a.prazo || b.ganho - a.ganho : b.ganho - a.ganho || b.prazo - a.prazo);
+  const idx = cards.map((_, i) => i);
+  const um = ordena(idx.map(i => avalia([i])));
+  const dois = ordena(idx.flatMap(i => idx.filter(j => j > i).map(j => avalia([i, j]))));
+  const todos = avalia(idx);
+  /* qual cartão usar em cada trecho do próximo mês, para o conjunto escolhido */
+  const trechos = sel => {
+    const ids = sel.map(c => cards.indexOf(c)), out = [];
+    dias.filter(d => d.slice(0, 7) === ini.slice(0, 7)).forEach((d, k) => {
+      const c = cards[melhor(ids, k)], u = out[out.length - 1];
+      if (u && u.c === c) u.ate = d; else out.push({ c, de: d, ate: d });
     });
-    return { c: card, parcelas, due: first, days: diffDays(data, first), rend, cb, total: rend + cb };
-  }).sort((a, b) => b.total - a.total || b.days - a.days);
+    return out;
+  };
+  return { um, dois: dois[0] || null, todos, ini, trechos };
 }
 /* Faturas: o que já foi pago fica congelado; o resto segue as datas atuais do cartão */
 function invoices(db) {
@@ -159,10 +249,12 @@ function invoices(db) {
     return map.get(k);
   };
   done.forEach(i => { const inv = get(i.cardId, i.due); inv.items.push({ ...i, paid: true }); inv.total += i.v; });
-  cardCharges(db).forEach(c => {
+  const cobrancas = new Map(cardCharges(db).map(c => [c.key, c]));
+  cobrancas.forEach(c => {
     if (done.has(c.key)) return;
     const inv = get(c.cardId, c.due); inv.items.push(c); inv.total += c.v; inv.open += c.v;
   });
+  aplicarCashback(db, map, get, done, cobrancas);
   const out = [...map.values()].sort((a, b) => a.due.localeCompare(b.due));
   // estorno maior que o que sobrou na fatura: o crédito vai para a próxima fatura do mesmo cartão
   out.forEach((inv, n) => {
@@ -180,8 +272,7 @@ function invoices(db) {
 function payInvoice(db, inv, date, accountId, ts) {
   const items = inv.items.filter(i => !i.paid);
   if (!items.length) return;
-  const cb = cashback(db.cards.find(c => c.id === inv.cardId), items, date);
-  db.paid.push({ id: uid(), cardId: inv.cardId, due: inv.due, date, accountId, ts, ...(cb && { cb }), items: items.map(i => ({ key: i.key, v: i.v, desc: i.desc, cat: i.cat, personId: i.personId, part: i.part, refund: i.refund, ref: i.ref })) });
+  db.paid.push({ id: uid(), cardId: inv.cardId, due: inv.due, date, accountId, ts, items: items.map(i => ({ key: i.key, v: i.v, desc: i.desc, cat: i.cat, personId: i.personId, part: i.part, refund: i.refund, ref: i.ref, buy: i.buy, ts: i.ts, ...(i.cbk && { cbk: true, de: i.de }) })) });
 }
 /* Junta um arquivo de histórico sem apagar nem repetir nada */
 function merge(db, o) {
@@ -212,10 +303,7 @@ function events(db, now = today()) {
   db.expenses.filter(e => e.method !== 'Crédito').forEach(e => add(e.date, -e.value, e.desc || e.cat, e.accountId, 'diario', e.ts, { personId: e.personId, key: e.id, exp: e.id }));
   const name = id => (db.cards.find(c => c.id === id) || {}).name || 'cartão removido';
   db.paid.forEach(p => add(p.date, -p.items.reduce((s, i) => s + i.v, 0), 'Fatura ' + name(p.cardId), p.accountId, 'saida', p.ts, { paid: true }));
-  db.paid.forEach(p => { if (p.cb) add(p.date, p.cb.v, 'Cashback ' + p.cb.name, p.cb.accountId, 'entrada', p.ts, { paid: true, cashback: true }); });
   invoices(db).filter(i => i.open > 0).forEach(i => {
-    const k = cashback(db.cards.find(c => c.id === i.cardId), i.items.filter(c => !c.paid), i.due);
-    if (k) add(i.due, k.v, 'Cashback ' + k.name, k.accountId, 'entrada', 0, { cashback: true, previsto: true });
     const card = db.cards.find(c => c.id === i.cardId);
     add(i.due, -i.open, 'Fatura ' + name(i.cardId), card && card.accountId, 'saida', 0, { inv: i });
   });
@@ -227,7 +315,7 @@ function events(db, now = today()) {
   (db.transfers || []).forEach(t => { add(t.date, -t.value, 'Transferência', t.from, 'transf', t.ts); add(t.date, t.value, 'Transferência', t.to, 'transf', t.ts); });
   Object.values(db.received).forEach(r => add(r.date, r.v, 'Recebido: ' + r.name, r.accountId, 'recebido', r.ts));
   // previsto que ainda não foi pago e já venceu: não altera o saldo de hoje
-  out.forEach(e => { e.pending = !!(e.inv || e.fixed || e.previsto) && e.date <= now; });
+  out.forEach(e => { e.pending = !!(e.inv || e.fixed) && e.date <= now; });
   return out.sort((a, b) => a.date.localeCompare(b.date));
 }
 function lastSnap(db, date) {
@@ -312,7 +400,6 @@ function monthSummary(db, ym, unmarked = {}) {
   const est = invoices(db).flatMap(i => i.items).filter(c => c.ref);
   const liquido = netRefunds([...fora.filter(f => !est.some(r => r.key === f.key)), ...est]).filter(f => f.v > 0);
   const marcado = liquido.filter(f => !unmarked[f.key]).reduce((s, f) => s + f.v, 0);
-  events(db).forEach(e => { if (e.cashback && e.date.slice(0, 7) === ym) entrou += e.v; });
   return { entrou, saiu, fora: liquido, marcado, ...realMonth(db, ym, liquido) };
 }
 /* Painel: separa o que é seu do que é de outras pessoas (por fora), mês a mês */
@@ -366,7 +453,7 @@ function realMonth(db, ym, fora = [], now = today()) {
 function byCategory(db, ym) {
   const t = {};
   const add = (c, v) => { t[c] = (t[c] || 0) + v; };
-  invoices(db).filter(i => i.due.slice(0, 7) === ym).forEach(i => i.items.forEach(c => add(c.cat || 'Geral', c.v)));
+  invoices(db).filter(i => i.due.slice(0, 7) === ym).forEach(i => i.items.forEach(c => { if (!c.cbk) add(c.cat || 'Geral', c.v); }));
   db.expenses.filter(e => e.method !== 'Crédito' && e.date.slice(0, 7) === ym).forEach(e => add(e.cat, e.value));
   Object.entries(db.fixedPaid).filter(([k, p]) => k.endsWith('|' + ym) && !p.in).forEach(([, p]) => add('Fixa', p.v));
   db.fixed.filter(f => f.mode === 'conta' && f.start <= ym && (!f.end || ym < f.end) && !db.fixedPaid[f.id + '|' + ym]).forEach(f => add('Fixa', fixedValue(f, ym) || 0));
@@ -400,4 +487,4 @@ function merge3(base, mine, theirs) {
   out.prefs = mine.prefs;
   return out;
 }
-if (typeof module !== 'undefined') module.exports = { painelMes, receitaFora, cashback, diasUteis, rendimento, compararCartoes, REND, findInstallments, joinInstallments, foraDesde, netRefunds, pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
+if (typeof module !== 'undefined') module.exports = { painelMes, receitaFora, cbElegivel, cbValeDia, feriados, ehUtil, proxUtil, simular, aVista, estrategia, taxaDia, diasUteis, rendimento, compararCartoes, REND, findInstallments, joinInstallments, foraDesde, netRefunds, pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };

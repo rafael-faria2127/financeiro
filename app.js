@@ -227,9 +227,9 @@ function parcHtml() {
     lim = `<div class="best"><span>Disponível no <b>${esc(card.name)}</b>: ${brl(livre)}${total > 0 ? resta < 0 ? `. Essa compra passa ${brl(-resta)} do limite.` : `. Depois da compra: <b>${brl(resta)}</b>.` : ''}</span></div>`;
   }
   if (!(total > 0)) return lim;
-  const first = invoiceDue(card, exp.date);
-  const melhor = compararCartoes(db, total, n, exp.date, taxas())[0];
-  if (melhor && melhor.c.id !== card.id && db.cards.some(c => !c.off && c.cb > 0)) lim += `<div class="best"><span>Contando cashback e rendimento, o <b>${esc(melhor.c.name)}</b> deixa ${brl(melhor.total - compararCartoes(db, total, n, exp.date, taxas()).find(r => r.c.id === card.id).total)} a mais.</span></div>`;
+  const first = invoiceDue(card, exp.date), o = taxas(), todos = compararCartoes(db, total, n, exp.date, o), meu = simular(card, total, n, exp.date, o), melhor = todos[0];
+  if (melhor && melhor.c.id !== card.id && melhor.total > meu.total) lim += `<div class="best"><span>Contando cashback e rendimento, o <b>${esc(melhor.c.name)}</b> deixa ${brl(melhor.total - meu.total)} a mais.</span></div>`;
+  lim += box(row('Rendimento líquido até quitar', `<b class="pos">${brl(meu.liquido)}</b>`) + (meu.cb ? row('Cashback (desconto nas próximas faturas)', `<b class="pos">${brl(meu.cb)}</b>`) : '') + row('Sobra para você', `<b class="pos">${brl(meu.total)}</b>`) + row('Último pagamento', `${br(meu.ultimo)} (${MES[+meu.ultimo.slice(5, 7) - 1]})`));
   return lim + box(split(total, n).map((v, i) => row(`${i + 1}/${n} · fatura ${br(i ? dayIn(addM(first.slice(0, 7), i), card.due) : first)}`, brl(v))).join(''));
 }
 function recentes() {
@@ -323,18 +323,19 @@ function estornar(inv) {
     const v = o.value > 0 ? o.value : c ? resta : 0;
     if (!need(v > 0, c ? 'Essa compra já foi estornada por inteiro.' : 'Digite o valor do estorno.') || !need(o.date, 'Escolha o dia.')) return false;
     if (!need(!c || v <= resta, `O máximo dessa compra é ${brlRaw(resta)}.`)) return false;
-    if (!need(v <= alvo.open, `A fatura de ${br(alvo.due)} tem ${brlRaw(alvo.open)} em aberto. Lance até esse valor e o restante na fatura seguinte.`)) return false;
+    if (!need(v <= alvo.open + creditoCb(alvo), `A fatura de ${br(alvo.due)} tem ${brlRaw(alvo.open)} em aberto. Lance até esse valor e o restante na fatura seguinte.`)) return false;
     db.expenses.push({ id: uid(), ts: Date.now(), value: -v, date: o.date, invMonth: alvo.due.slice(0, 7), desc: 'Estorno: ' + (c ? c.desc : 'compra'), cat: c ? c.cat || 'Geral' : 'Geral', method: 'Crédito', cardId: inv.cardId, accountId: '', n: 1, personId: (c && c.personId) || '', refund: true, ref: c ? c.key : '' });
     applyDue(db); toast('Estorno lançado na fatura de ' + br(alvo.due));
   });
 }
+const creditoCb = i => i.items.filter(c => c.cbk && !c.paid).reduce((s, c) => s - c.v, 0);
 function editRefund(e) {
   const pago = isPaid(e.id);
   form('Estorno', [{ k: 'desc', label: 'Descrição', value: e.desc }, { k: 'value', label: 'Valor estornado', type: 'money', value: -e.value }], o => {
     if (!need(o.value > 0, 'Digite o valor.')) return false;
     if (pago && o.value !== -e.value) { alert('Este estorno já entrou em uma fatura paga.'); return false; }
     const inv = invoices(db).find(i => i.items.some(x => x.key === e.id + ':0'));
-    if (!need(pago || !inv || o.value <= inv.open - e.value, 'O estorno ficou maior que a fatura.')) return false;
+    if (!need(pago || !inv || o.value <= inv.open + creditoCb(inv) - e.value, 'O estorno ficou maior que a fatura.')) return false;
     e.desc = o.desc; e.value = -o.value;
   }, () => {
     if (!need(!pago, 'Este estorno já entrou em uma fatura paga. Reabra a fatura antes.') || !sure('Remover o estorno?')) return false;
@@ -354,9 +355,8 @@ function editCard(c) {
     { k: 'accountId', label: 'Fatura sai da conta', type: 'select', value: n.accountId, options: opts(db.accounts) },
     { k: 'auto', label: 'Descontar a fatura sozinho no vencimento', type: 'checkbox', value: n.auto !== false },
     { k: 'cb', label: 'Cashback em % (ex.: 1,2 · vazio = não tem)', value: n.cb ? String(n.cb).replace('.', ',') : '' },
-    { k: 'cbFrom', label: 'Cashback vale para faturas pagas de', type: 'date', value: n.cbFrom || today() },
+    { k: 'cbBuyFrom', label: 'Cashback vale para compras feitas a partir de', type: 'date', value: n.cbBuyFrom || CB_DESDE },
     { k: 'cbUntil', label: 'até (ex.: 1 ano depois)', type: 'date', value: n.cbUntil || '' },
-    { k: 'cbAcc', label: 'Cashback cai na conta', type: 'select', value: n.cbAcc || n.accountId, options: opts(db.accounts) },
     { k: 'openDue', label: 'Só para cartão novo: fatura aberta vence em', type: 'date', value: n.openDue },
     { k: 'openClose', label: 'e fecha em (melhor data)', type: 'date', value: n.openClose }
   ], o => {
@@ -367,7 +367,7 @@ function editCard(c) {
     if (c) Object.assign(c, o); else db.cards.push({ id: uid(), openFrom: '', ...o });
     applyDue(db);
   }, c && (() => {
-    const open = invoices(db).filter(i => i.cardId === c.id).reduce((s, i) => s + i.open, 0);
+    const open = invoices(db).filter(i => i.cardId === c.id).reduce((s, i) => s + Math.max(0, i.open), 0);
     if (!sure(open ? `Este cartão tem ${brl(open)} em aberto. Ele sai da lista de novos lançamentos, mas as faturas continuam. Continuar?` : 'Remover este cartão?')) return false;
     if (open || db.paid.some(p => p.cardId === c.id)) c.off = true; else db.cards = db.cards.filter(x => x !== c);
   }));
@@ -380,12 +380,12 @@ function invoiceBox(i) {
   const veio = c && i.open > 0 && (c.first === i.due.slice(0, 7) || i.items.some(x => !x.paid && (db.moved || {})[moveKey(x)]));
   return box(`<div class="row"><span><b>${br(i.due)} · ${esc(c ? c.name : '—')}</b><br><span class="small">${i.open > 0 ? 'Em aberto ' + brl(i.open) : i.open < 0 ? 'Crédito a seu favor ' + brl(-i.open) : 'Paga'}</span></span><b>${brl(i.total)}</b></div><div class="acts">${btn('Ver itens', () => showInvoice(i))}${i.open > 0 ? btn('Marcar paga', () => form('Pagar fatura', [
     { k: 'date', label: 'Pago em', type: 'date', value: today() }, { k: 'accountId', label: 'Saiu da conta', type: 'select', value: c && c.accountId, options: opts(db.accounts) }
-  ], o => { if (!need(o.date, 'Escolha a data.')) return false; payInvoice(db, i, o.date, o.accountId, Date.now()); })) + btn('Lançar estorno', () => estornar(i)) + btn('Jogar para frente', () => jogar(i)) : btn('Lançar estorno', () => estornar(i)) + btn('Desfazer pagamento', () => {
+  ], o => { if (!need(o.date, 'Escolha a data.')) return false; payInvoice(db, i, o.date, o.accountId, Date.now()); })) + btn('Lançar estorno', () => estornar(i)) + btn('Jogar para frente', () => jogar(i)) : btn('Lançar estorno', () => estornar(i)) + (i.items.some(x => x.paid) ? btn('Desfazer pagamento', () => {
     if (!sure('Reabrir esta fatura?')) return;
     db.paid = db.paid.filter(p => !(p.cardId === i.cardId && p.due === i.due));
     if (c && c.auto !== false && i.due <= today()) { c.auto = false; alert('Desliguei o desconto automático deste cartão. Religue em Editar quando quiser.'); }
     commit();
-  })}</div>${veio ? btn('Desfazer: voltar um mês', () => desfazerJogada(i), 'link') : ''}`);
+  }) : '')}</div>${veio ? btn('Desfazer: voltar um mês', () => desfazerJogada(i), 'link') : ''}`);
 }
 function jogar(i) {
   const c = by(db.cards, i.cardId), ym = i.due.slice(0, 7), prox = mesNome(addM(ym, 1));
@@ -447,7 +447,7 @@ function vPainel() {
 }
 
 /* ---------- Comparar cartões ---------- */
-const cmp = { value: '', n: 1, date: '' };
+const cmp = { value: '', n: 1, date: '', pct: '', mes: '', pri: 'ganho' };
 /* ---------- Mercado: dados oficiais buscados ao abrir o app ---------- */
 const SERIES = { cdi: 4389, selic: 432, ipca12: 13522, ipcaMes: 433, usd: 1 };
 let mercado = {}, buscando = false, buscou = 0;
@@ -483,27 +483,82 @@ const taxas = () => {
   if (!r.manual && mercado.cdi) { r.cdi = mercado.cdi.v; r.cdiEm = mercado.cdi.data; }
   return r;
 };
+const pctTxt = v => v.toLocaleString('pt-BR', { maximumFractionDigits: 2 }) + '%';
+const mesAno = d => `${MES[+d.slice(5, 7) - 1].toLowerCase()}/${d.slice(0, 4)}`;
+/* mês a mês: quanto sai, quanto rendeu e quanto continua guardado */
+const val = v => db.prefs.hide ? '••' : money(v);
+const passoAPasso = r => `<details class="passos"><summary>Ver mês a mês e saldo previsto</summary><div class="scroll"><table><tr><th>Pagamento</th><th>Rende (R$)</th><th>Sai (R$)</th><th>Saldo (R$)</th></tr>${r.parcelas.map(p => `<tr><td>${br(p.due)}${p.due !== p.fatura ? '*' : ''}<br><span class="small">${p.du} dias úteis</span></td><td>${val(Math.round(p.rend))}</td><td>${val(p.sai)}${p.desconto ? `<br><span class="small">−${val(p.desconto)}</span>` : ''}</td><td>${val(Math.round(p.saldo))}</td></tr>`).join('')}</table></div><div class="small">${r.parcelas.some(p => p.due !== p.fatura) ? '* vencimento em dia sem banco: paga no próximo dia útil. ' : ''}O número menor em Sai é o desconto do cashback. Saldo = o que ainda está guardado para esta compra, antes do IR.${r.creditoFinal ? ` O último cashback (${brl(r.creditoFinal)}) vem de desconto na fatura seguinte.` : ''}</div></details>`;
 function cmpHtml() {
-  const v = cents(cmp.value), n = Math.min(48, Math.max(1, +cmp.n || 1));
+  const v = cents(cmp.value), n = Math.min(48, Math.max(1, Math.floor(+cmp.n || 1))), data = cmp.date || today(), o = taxas();
   if (!(v > 0)) return '<div class="small">Digite o valor da compra para ver o resultado.</div>';
-  const l = compararCartoes(db, v, n, cmp.date || today(), taxas());
+  const l = compararCartoes(db, v, n, data, o, cmp.pri);
   if (!l.length) return box('Cadastre um cartão na aba Cartões.');
-  const dif = l.length > 1 ? l[0].total - l[1].total : 0;
-  return `<div class="best"><span>Vale mais: <b>${esc(l[0].c.name)}</b>, ganho de ${brl(l[0].total)}${l.length > 1 ? dif ? ` (${brl(dif)} a mais que o ${esc(l[1].c.name)})` : ` (empata com ${esc(l[1].c.name)})` : ''}</span></div>` + l.map(r => {
-    const s = k => r.parcelas.reduce((t, p) => t + p[k], 0);
-    return box(`<div class="row"><span>${icon(r.c)} <b>${esc(r.c.name)}</b></span><b class="pos">${brl(r.total)}</b></div>`
-      + row(`Paga em ${br(r.due)}${n > 1 ? ` (1ª de ${n})` : ''}`, `${r.days} dias`)
-      + row('Rendimento bruto', brl(s('bruto'))) + (s('iof') ? row('IOF', '− ' + brl(s('iof'))) : '') + (s('ir') ? row('IR', '− ' + brl(s('ir'))) : '')
-      + row('Cashback' + (r.c.cb ? ` (${String(r.c.cb).replace('.', ',')}%)` : ''), brl(r.cb)));
-  }).join('');
+  const r0 = l[0], r1 = l[1];
+  const ganho = [...l].sort((a, b) => b.total - a.total || b.days - a.days)[0], prazo = [...l].sort((a, b) => b.days - a.days || b.total - a.total)[0];
+  let frase;
+  if (cmp.pri === 'prazo') frase = `Mais prazo: <b>${esc(r0.c.name)}</b>, paga a 1ª em ${br(r0.due)} (${r0.days} dias) e ganha ${brl(r0.total)}.` + (ganho.c !== r0.c && ganho.total > r0.total ? ` Para ganhar ${brl(ganho.total - r0.total)} a mais, use o ${esc(ganho.c.name)} e pague em ${br(ganho.due)}.` : '');
+  else frase = `Vale mais: <b>${esc(r0.c.name)}</b>, ganho de ${brl(r0.total)}${r1 ? r0.total - r1.total ? ` (${brl(r0.total - r1.total)} a mais que o ${esc(r1.c.name)})` : ` (empata com ${esc(r1.c.name)})` : ''}.` + (prazo.c !== r0.c && prazo.days > r0.days ? ` Se preferir ter o dinheiro por mais tempo, o ${esc(prazo.c.name)} paga só em ${br(prazo.due)} (ganho ${brl(prazo.total)}).` : '');
+  let h = `<div class="best"><span>${frase}</span></div>`;
+  const pct = numero(String(cmp.pct).replace('%', '').trim() || '0');
+  if (pct > 0 && pct < 100) {
+    const a = aVista(v, pct, ganho, data, o);
+    h += box(`<b>${a.vista ? 'Compensa pagar à vista' : 'Compensa parcelar no ' + esc(ganho.c.name)}</b>` + row(`À vista com ${pctTxt(pct)}: desconto ${brl(a.desc)}, rendendo até ${br(ganho.ultimo)}`, `<b>${brl(a.sobraVista)}</b>`) + row(`Em ${n}x: rendimento líquido + cashback`, `<b>${brl(a.sobraParc)}</b>`) + `<div class="small">Diferença de ${brl(a.dif)}. O à vista só ganha com desconto acima de ${pctTxt(a.minimo)}.</div>`);
+  } else h += box(`<div class="small">Parcelando no ${esc(ganho.c.name)}, um desconto à vista só compensa se for maior que ${pctTxt(aVista(v, 0, ganho, data, o).minimo)}.</div>`);
+  return h + l.map(r => box(`<div class="row"><span>${icon(r.c)} <b>${esc(r.c.name)}</b></span><b class="pos">${brl(r.total)}</b></div>`
+    + row(`Paga em ${br(r.due)}${n > 1 ? ` (1ª de ${n})` : ''}`, `${r.days} dias`)
+    + row('Última parcela', `${br(r.ultimo)} (${mesAno(r.ultimo)})`)
+    + row('Rendimento bruto', brl(r.bruto)) + (r.iof ? row('IOF', '− ' + brl(r.iof)) : '') + (r.ir ? row('IR', '− ' + brl(r.ir)) : '')
+    + row('Rendimento líquido', brl(r.liquido))
+    + row('Cashback' + (r.cb ? ` (${String(r.c.cb).replace('.', ',')}%, desconto na fatura)` : ''), brl(r.cb))
+    + row('<b>Sobra para você no fim</b>', `<b class="pos">${brl(r.total)}</b>`) + passoAPasso(r))).join('');
 }
+/* gasto médio no cartão: faturas deste mês e dos dois anteriores */
+function gastoMedio() {
+  const cur = today().slice(0, 7), ms = [cur, addM(cur, -1), addM(cur, -2)], t = {};
+  invoices(db).forEach(i => { const ym = i.due.slice(0, 7); if (ms.includes(ym)) t[ym] = (t[ym] || 0) + i.items.reduce((s, c) => s + (c.cbk ? 0 : c.v), 0); });
+  const l = Object.values(t).filter(x => x > 0);
+  return l.length ? Math.round(l.reduce((a, b) => a + b, 0) / l.length) : 100000;
+}
+function estHtml() {
+  const porMes = cents(cmp.mes) || gastoMedio(), e = estrategia(db, porMes, cmp.date || today(), taxas(), cmp.pri);
+  if (!e) return '<div class="small">Cadastre um cartão para ver a estratégia.</div>';
+  const nomes = a => a.cards.map(c => esc(c.name)).join(' + '), lin = (t, a) => row(`${t}<br><span class="small">${nomes(a)} · em média ${a.prazo} dias para pagar</span>`, `<b class="pos">${brl(a.ganho)}</b>`);
+  const um = e.um[0], melhorSet = e.dois && (cmp.pri === 'prazo' ? e.todos.prazo - e.dois.prazo <= 1 : e.todos.ganho - e.dois.ganho <= Math.max(500, e.todos.ganho * .05)) ? e.dois : e.todos;
+  let h = box(`<div class="small">Ganho em 12 meses a partir de ${mesAno(e.ini)}, gastando ${brl(porMes)} por mês, à vista no cartão.</div>`
+    + lin('Só um cartão', um) + (e.dois ? lin('Melhor dupla', e.dois) : '') + (e.todos.cards.length > 2 ? lin('Todos, escolhendo pelo dia', e.todos) : ''));
+  if (e.um.length > 1) h += box('<b>Cada cartão sozinho</b>' + e.um.map(a => row(nomes(a) + `<br><span class="small">${a.prazo} dias em média</span>`, brl(a.ganho))).join(''));
+  if (cmp.pri === 'prazo') {
+    const g = estrategia(db, porMes, cmp.date || today(), taxas(), 'ganho').todos, perde = g.ganho - e.todos.ganho;
+    if (perde > 0) h += box(`<b>Preço do prazo</b><div class="small">Buscando mais prazo, você deixa de ganhar ${brl(perde)} por ano. Pelo maior ganho seriam ${brl(g.ganho)} com ${g.prazo} dias em média para pagar.</div>`);
+  }
+  if (e.dois) {
+    const ganhoDupla = e.dois.ganho - um.ganho, resto = e.todos.ganho - e.dois.ganho;
+    const pz = e.dois.prazo - um.prazo, pzt = e.todos.prazo - e.dois.prazo;
+    h += box(`<b>Quantos usar</b><div class="small">${cmp.pri === 'prazo' ? (pz > 0 ? `A dupla ${nomes(e.dois)} dá ${pz} dias a mais de prazo que só o ${nomes(um)}.` : `Só o ${nomes(um)} já dá o maior prazo.`) + (e.todos.cards.length > 2 ? pzt > 0 ? ` Usar todos dá mais ${pzt} dias.` : ' Um terceiro cartão não aumenta o prazo.' : '') : ''}${cmp.pri === 'prazo' ? '' : ganhoDupla > 0 ? `A dupla ${nomes(e.dois)} rende ${brl(ganhoDupla)} a mais por ano que usar só o ${nomes(um)}.` : `Usar só o ${nomes(um)} já é o melhor para o que você escolheu.`}${cmp.pri !== 'prazo' && e.todos.cards.length > 2 ? resto > 0 ? ' ' + `Usar todos rende só ${brl(resto)} a mais que a dupla.` : ' Um terceiro cartão não acrescenta nada.' : ''}</div>`);
+    h += box(`<b>Calendário de uso em ${mesAno(e.ini)} (${nomes(melhorSet)})</b>` + e.trechos(melhorSet.cards).map(t => row(t.de === t.ate ? `Dia ${+t.de.slice(8)}` : `Do dia ${+t.de.slice(8)} ao ${+t.ate.slice(8)}`, `<b>${esc(t.c.name)}</b>`)).join(''));
+  }
+  return h;
+}
+const DICAS = [
+  ['Se não der para pagar tudo', 'Não fique no mínimo nem no rotativo: compare o custo total (CET) do parcelamento da fatura com o de um empréstimo pessoal e escolha o mais barato.'],
+  ['Confira a fatura', 'Confira cada lançamento. Se não reconhecer algum ou perder o cartão, avise o banco na hora.'],
+  ['Pague sempre o total', 'O rotativo cobra muito mais do que qualquer rendimento ou cashback. Uma fatura paga pela metade apaga o ganho de anos.'],
+  ['Compre logo depois do melhor dia', 'A compra feita no melhor dia de compra entra na fatura seguinte e dá o maior prazo.'],
+  ['Cashback primeiro no à vista', 'Em compra pequena o cashback costuma valer mais que alguns dias a mais de prazo. Em compra grande e parcelada, compare aqui.'],
+  ['Parcele sem juros só o que já cabe', 'Se a loja não dá desconto à vista e não cobra juros, parcelar deixa o dinheiro rendendo. Com juros, não vale.'],
+  ['Separe o dinheiro na hora', 'Ao comprar no crédito, deixe o valor rendendo em um lugar de liquidez diária e só tire no vencimento. Sem isso não há ganho.'],
+  ['Cashback do PicPay', 'Conta apenas compras no crédito feitas a partir de 30/12/2026. Pix, boleto, saque, juros, anuidade e pagamento de fatura não entram.'],
+  ['Cuidado com anuidade e limite', 'Some a anuidade antes de escolher o cartão, e não gaste mais só para ganhar cashback.'],
+  ['Menos cartões, menos erro', 'Se a diferença entre a dupla e todos for de poucos reais, fique com dois: um de cashback e um que feche em outra época do mês.']
+];
 function editTaxas() {
   const t = taxas();
   form('Rendimento usado nas contas', [
     { k: 'cdi', label: 'CDI % ao ano (vazio = automático, do Banco Central)', value: t.manual ? String(t.cdi).replace('.', ',') : '' },
     { k: 'pct', label: 'Onde o dinheiro fica rende quantos % do CDI?', value: String(t.pct).replace('.', ',') },
     { k: 'ir', label: 'Imposto de Renda', type: 'select', value: t.ir, options: [['fonte', 'Na fonte, por dia, alíquota máxima (22,5%)'], ['prazo', 'Pela tabela do prazo (22,5% a 15%)'], ['nao', 'Sem IR (isento)']] },
-    { k: 'iof', label: 'Cobrar IOF se resgatar antes de 30 dias', type: 'checkbox', value: t.iof }
+    { k: 'iof', label: 'Cobrar IOF se resgatar antes de 30 dias', type: 'checkbox', value: t.iof },
+    { k: 'composto', label: 'Somar o rendimento ao saldo (rende sobre rendimento)', type: 'checkbox', value: !!t.composto }
   ], o => {
     const num = x => Number(x.replace('%', '').replace(',', '.'));
     o.manual = !!o.cdi.trim(); o.cdi = o.manual ? num(o.cdi) : REND.cdi; o.pct = num(o.pct);
@@ -514,18 +569,22 @@ function editTaxas() {
 function vComparar() {
   const t = taxas();
   if (!cmp.date) cmp.date = today();
-  return `<h1>Comparar cartões</h1>${help('Enquanto a fatura não vence, o dinheiro da compra fica rendendo. O app soma esse rendimento (já sem os impostos escolhidos) com o cashback e mostra qual cartão deixa mais no bolso. É uma estimativa: considera o CDI parado no valor informado.')}
+  if (!cmp.mes) cmp.mes = money(gastoMedio());
+  return `<h1>Comparar cartões</h1>${help('O dinheiro da compra fica rendendo só nos dias úteis dos bancos, e cada parcela sai no vencimento (ou no próximo dia útil). O app soma o rendimento líquido com o cashback, que vem como desconto na fatura seguinte. É uma estimativa: considera o CDI parado no valor informado.')}
+    <div class="small">O que você quer priorizar?</div>${chips([['ganho', 'Maior ganho'], ['prazo', 'Mais prazo (liquidez)']], cmp.pri, x => cmp.pri = x)}
     <div class="hero"><label for="cv" style="margin-top:0">Valor da compra (R$)</label><input id="cv" inputmode="decimal" placeholder="0,00" value="${esc(cmp.value)}" data-m="cmp.value">
     <label for="cd">Dia da compra</label><input id="cd" type="date" value="${cmp.date}" data-m="cmp.date">
-    <label for="cn">Parcelas</label><input id="cn" type="number" min="1" max="48" value="${cmp.n}" data-m="cmp.n"></div>`
-    + box(`<div class="row"><span><b>CDI ${String(t.cdi).replace('.', ',')}% ao ano</b><br><span class="small">de ${br(t.cdiEm)} ${t.manual ? '(informado por você)' : ''} · rende ${String(t.pct).replace('.', ',')}% do CDI · ${t.ir === 'fonte' ? 'IR 22,5% na fonte' : t.ir === 'prazo' ? 'IR pelo prazo' : 'sem IR'} · ${t.iof ? 'com IOF' : 'sem IOF'}</span></span>${btn('Mudar', editTaxas)}</div>`)
-    + `<div id="cmp">${cmpHtml()}</div>`;
+    <label for="cn">Parcelas</label><input id="cn" type="number" min="1" max="48" value="${cmp.n}" data-m="cmp.n">
+    <label for="cp">Desconto à vista em % (opcional)</label><input id="cp" type="number" min="0" max="99" step="0.1" placeholder="ex.: 5" value="${esc(cmp.pct)}" data-m="cmp.pct"></div>`
+    + box(`<div class="row"><span><b>CDI ${String(t.cdi).replace('.', ',')}% ao ano</b><br><span class="small">de ${br(t.cdiEm)} ${t.manual ? '(informado por você)' : ''} · rende ${String(t.pct).replace('.', ',')}% do CDI · ${t.ir === 'fonte' ? 'IR 22,5% na fonte' : t.ir === 'prazo' ? 'IR pelo prazo' : 'sem IR'} · ${t.iof ? 'com IOF' : 'sem IOF'} · ${t.composto ? 'rendimento sobre rendimento' : 'rende sobre o que falta pagar'}</span></span>${btn('Mudar', editTaxas)}</div>`)
+    + `<div id="cmp">${cmpHtml()}</div><h2>Quantos cartões usar</h2><div class="hero"><label for="cm" style="margin-top:0">Quanto você gasta no cartão por mês (R$)</label><input id="cm" inputmode="decimal" value="${esc(cmp.mes)}" data-m="cmp.mes"></div><div id="est">${estHtml()}</div>`
+    + '<h2>Estratégias</h2>' + box(DICAS.map(([a, b]) => `<details class="passos"><summary>${a}</summary><div class="small">${b}</div></details>`).join(''));
 }
 
 /* ---------- Faturas por cartão e por mês ---------- */
 let fcard = '', fmonth = '';
 function verFaturas(id) {
-  const all = invoices(db).filter(i => !id || i.cardId === id), aberta = all.find(i => i.open);
+  const all = invoices(db).filter(i => !id || i.cardId === id), aberta = all.find(i => i.open > 0);
   fcard = id; fmonth = (aberta || all[all.length - 1] || { due: today() }).due.slice(0, 7); go('fatura');
 }
 const soma = (items, nome) => Object.entries(items.reduce((o, c) => { const k = nome(c); o[k] = (o[k] || 0) + c.v; return o; }, {})).sort((a, b) => b[1] - a[1]);
@@ -544,7 +603,7 @@ function vFatura() {
   if (items.length && total > 0) {
     if (!fcard) h += box(head('Quanto é de cada cartão') + partes(soma(items, c => nameOf(db.cards, c.cardId)), total));
     h += box(head('Por categoria') + partes(soma(items, c => c.cat || 'Geral'), total));
-    h += box(head('Por tipo') + partes(soma(items, c => c.refund ? 'Estorno' : c.key.startsWith('fix:') ? 'Conta fixa' : c.part ? 'Parcelado' : 'À vista'), total));
+    h += box(head('Por tipo') + partes(soma(items, c => c.cbk ? 'Cashback' : c.refund ? 'Estorno' : c.key.startsWith('fix:') ? 'Conta fixa' : c.part ? 'Parcelado' : 'À vista'), total));
     if (items.some(c => c.personId)) h += box(head('De quem é') + partes(soma(items, c => c.personId ? nameOf(db.people, c.personId) : 'Meu'), total));
   }
   if (fcard) h += doMes.map(invoiceBox).join('');
@@ -916,7 +975,7 @@ function vInicio() {
   h += bloco('fluxo', box(head('Entra x Sai') + chart(months)));
   const cat = Object.entries(byCategory(db, ym)).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]);
   h += bloco('categorias', box(head('Para onde vai o dinheiro', link('Extrato', () => go('extrato'))) + donut(cat)));
-  const all = invoices(db), cards = db.cards.filter(c => !c.off).map(c => ({ c, n: all.find(i => i.cardId === c.id && i.open) })).filter(x => x.n);
+  const all = invoices(db), cards = db.cards.filter(c => !c.off).map(c => ({ c, n: all.find(i => i.cardId === c.id && i.open > 0) })).filter(x => x.n);
   h += bloco('faturas', box(head('Próximas faturas', link('Cartões', () => go('cartoes'))) + (cards.map(({ c, n }) => `<div class="row">${icon(c)}<span><b>${esc(c.name)}</b><br><span class="small">vence ${br(n.due)}</span></span><span>${brl(n.open)}</span></div>`).join('') || '<div class="small">Nenhuma fatura em aberto.</div>')));
   const steps = [...(window.cloudBox ? [['Entrar com Google para sincronizar', cloudOn(), () => go('ajustes')]] : []), ['Fazer um backup', !!db.prefs.backup && diffDays(db.prefs.backup, now) <= 15, () => go('ajustes')], ['Salvar o saldo desta semana', Object.keys(db.snaps).some(d => diffDays(d, now) <= 7), () => go('saldo')], ['Criar um objetivo', db.goals.length > 0, () => go('planejar')], ['Definir um limite de gasto', Object.keys(db.limits).length > 0, () => go('planejar')]];
   const done = steps.filter(x => x[1]).length;
@@ -931,7 +990,6 @@ function allTx() {
   db.expenses.forEach(e => t.push({ type: 'despesa', date: e.method === 'Crédito' && e.imported ? dayIn(e.invMonth, 1) : e.date, desc: e.desc || e.cat, cat: e.cat, v: -e.value, sub: e.method === 'Crédito' ? nameOf(db.cards, e.cardId) + (e.n > 1 ? ' ' + e.n + 'x' : '') + (e.imported && e.invMonth ? ' · fatura ' + mesNome(addM(e.invMonth, (db.moved || {})[e.id] || 0)) : '') : e.method, who: e.personId ? nameOf(db.people, e.personId) : '', edit: () => editExpense(e) }));
   db.incomes.forEach(i => t.push({ type: 'receita', date: i.date, desc: i.desc || 'Receita', cat: '', v: i.value, sub: nameOf(db.accounts, i.accountId), who: '', edit: () => editIncome(i) }));
   Object.values(db.received).forEach(r => t.push({ type: 'receita', date: r.date, desc: 'Recebido: ' + r.name, cat: 'Por Fora', v: r.v, sub: nameOf(db.accounts, r.accountId), who: '', edit: () => { month = r.date.slice(0, 7); go('fora'); } }));
-  db.paid.forEach(p => { if (p.cb) t.push({ type: 'receita', date: p.date, desc: 'Cashback ' + p.cb.name, cat: '', v: p.cb.v, sub: nameOf(db.accounts, p.cb.accountId), who: '', edit: () => verFaturas(p.cardId) }); });
   db.transfers.forEach(x => t.push({ type: 'transferencia', date: x.date, desc: 'Transferência', cat: '', v: x.value, sub: nameOf(db.accounts, x.from) + ' → ' + nameOf(db.accounts, x.to), who: '', edit: () => editTransfer(x) }));
   return t.sort((a, b) => b.date.localeCompare(a.date));
 }
@@ -1148,8 +1206,8 @@ function toast(t, desfazer) {
   }
   clearTimeout(toastFim); toastFim = setTimeout(() => d.remove(), d.querySelector('button') ? 6000 : 2000);
 }
-const models = { q: v => q = v, 'exp.value': v => exp.value = v, 'exp.date': v => exp.date = v, 'exp.desc': v => exp.desc = v, 'exp.n': v => exp.n = v, 'inc.value': v => inc.value = v, 'inc.date': v => inc.date = v, 'inc.desc': v => inc.desc = v, snapDate: v => snapDate = v || today(), 'cmp.value': v => cmp.value = v, 'cmp.date': v => cmp.date = v, 'cmp.n': v => cmp.n = v };
-document.addEventListener('input', e => { const k = e.target.dataset.m; if (!k) return; models[k](e.target.value); if (k.startsWith('cmp.')) $('#cmp').innerHTML = cmpHtml(); else if (k === 'q') $('#list').innerHTML = txList(); else if ((k === 'exp.value' || k === 'exp.n') && $('#parc')) $('#parc').innerHTML = parcHtml(); });
+const models = { q: v => q = v, 'exp.value': v => exp.value = v, 'exp.date': v => exp.date = v, 'exp.desc': v => exp.desc = v, 'exp.n': v => exp.n = v, 'inc.value': v => inc.value = v, 'inc.date': v => inc.date = v, 'inc.desc': v => inc.desc = v, snapDate: v => snapDate = v || today(), 'cmp.value': v => cmp.value = v, 'cmp.date': v => cmp.date = v, 'cmp.n': v => cmp.n = v, 'cmp.pct': v => cmp.pct = v, 'cmp.mes': v => cmp.mes = v };
+document.addEventListener('input', e => { const k = e.target.dataset.m; if (!k) return; models[k](e.target.value); if (k === 'cmp.mes') $('#est').innerHTML = estHtml(); else if (k.startsWith('cmp.')) { $('#cmp').innerHTML = cmpHtml(); if (k === 'cmp.date') $('#est').innerHTML = estHtml(); } else if (k === 'q') $('#list').innerHTML = txList(); else if ((k === 'exp.value' || k === 'exp.n') && $('#parc')) $('#parc').innerHTML = parcHtml(); });
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.dataset.fora !== undefined) { unmarked[t.dataset.fora] = !t.checked; render(); }
