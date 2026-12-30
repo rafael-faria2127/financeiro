@@ -671,10 +671,12 @@ function verFaturas(id) {
 const soma = (items, nome) => Object.entries(items.reduce((o, c) => { const k = nome(c); o[k] = (o[k] || 0) + c.v; return o; }, {})).sort((a, b) => b[1] - a[1]);
 const partes = (lista, total) => lista.map(([t, v]) => v <= 0 ? row(esc(t), '<b class="pos">' + brl(v) + '</b>') : `${row(esc(t), '<b>' + brl(v) + '</b>')}${bar(v, total, Math.round(v / total * 100) + '% da fatura', true).replace(/ · \d+%<\/div>$/, '</div>')}`).join('');
 function vFatura() {
-  const all = invoices(db), ids = new Set(all.map(i => i.cardId));
-  const cards = db.cards.filter(c => !c.off || ids.has(c.id));
+  const all = invoices(db);
   if (fcard && !by(db.cards, fcard)) fcard = '';
   if (!fmonth) fmonth = today().slice(0, 7);
+  /* só o cartão com lançamento no mês; o que está selecionado continua, para dar para trocar de mês */
+  const noMes = new Set(all.filter(i => i.due.slice(0, 7) === fmonth).map(i => i.cardId));
+  const cards = db.cards.filter(c => noMes.has(c.id) || c.id === fcard);
   const meus = all.filter(i => !fcard || i.cardId === fcard), doMes = meus.filter(i => i.due.slice(0, 7) === fmonth);
   const items = doMes.flatMap(i => i.items.map(c => ({ ...c, cardId: i.cardId })));
   const total = doMes.reduce((s, i) => s + i.total, 0), aberto = doMes.reduce((s, i) => s + i.open, 0);
