@@ -439,8 +439,8 @@ function editCard(c) {
     /* a fatura aberta começou cerca de dois meses antes do melhor dia que a encerra */
     o.best = o.best || (c && c.best) || 1;
     const antigo = c ? mesSalto(c) : '', novo = o.pula && o.openDue ? addM(o.openDue.slice(0, 7), -1) : '';
-    // depois que a primeira fatura nova venceu, o mês pulado fica gravado: só um novo dia de vencimento troca
-    const gravado = antigo && today() > dayIn(addM(antigo, 1), c.due) && !(novo && +o.due !== +c.due);
+    // depois que o mês pulado começou, ele fica gravado: só um novo dia de vencimento troca
+    const gravado = antigo && today().slice(0, 7) >= antigo && !(novo && +o.due !== +c.due);
     o.salto = gravado ? antigo : !o.pula ? '' : novo || antigo;
     // uma troca anterior que já valeu continua valendo depois de uma nova
     if (c && antigo && o.salto !== antigo && today().slice(0, 7) >= antigo) o.saltos = [...new Set([...(c.saltos || []), antigo])];
