@@ -83,7 +83,7 @@ async function offerBio() {
   d.showModal();
 }
 function lockScreen() {
-  locked = true; window.onLock?.(); secret = null; key = null; db = blank(); shown = []; q = ''; exp = newExp(); inc = newInc(); tab = 'inicio';
+  aberto = false; locked = true; window.onLock?.(); secret = null; key = null; db = blank(); shown = []; q = ''; exp = newExp(); inc = newInc(); tab = 'inicio';
   const d = $('#dlg'); if (d.open) d.close(); d.innerHTML = '';
   $('#toast')?.remove(); anterior = '';
   $('#app').innerHTML = ''; $('#nav').innerHTML = '';
@@ -133,6 +133,7 @@ function changePassword() {
     if (!need(n.length >= 6 && n === r, 'A nova senha precisa ter 6 ou mais e ser igual nos dois campos.')) return;
     let o0; try { await queue; const o = stored(); o0 = o.salt; const k = await makeKey(a, unb64(o.salt)); await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, k, unb64(o.data)); }
     catch (x) { return alert('Senha atual incorreta.'); }
+    if (bio() && !await confirmaDigital()) return;
     const base = await window.baseRead?.(), antiga = await window.oldRead?.() || { pass: a, salt: o0 }; await setPassword(n); await save(); if (base) await window.baseWrite?.(base); await window.oldWrite?.(antiga); localStorage.removeItem(BIO); d.close(); toast('Senha trocada. Ative a digital de novo.');
   };
   d.showModal();
@@ -141,6 +142,42 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const brlRaw = v => (v / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const brl = v => db.prefs.hide ? 'R$ ••••' : brlRaw(v);
+/* ---------- saldo total: sempre fechado; abre só com a digital (ou a senha, onde não há digital) ---------- */
+let aberto = false;
+const tot = v => aberto ? brlRaw(v) : 'R$ ••••';
+const totN = (v, f) => aberto ? f(v) : '••';
+function fecharSaldo() {
+  aberto = false; if (locked) return;
+  const d = $('#dlg'); if (d.open) d.close(); // janela aberta não pode deixar o saldo na tela atrás
+  render();
+}
+/* tirar a digital também pede a digital, senão a senha contornaria o saldo fechado */
+async function confirmaDigital() {
+  picking = Date.now();
+  try { await bioPassword(); picking = 0; return !locked; } catch (x) { picking = 0; alert('Digital não confirmada.'); return false; }
+}
+async function abrirSaldo() {
+  if (aberto) return fecharSaldo();
+  if (bio()) {
+    picking = Date.now();
+    try { await bioPassword(); } catch (x) { picking = 0; return toast('Digital não confirmada. O saldo continua fechado.'); }
+    picking = 0; if (locked) return;
+    aberto = true; return render();
+  }
+  const d = $('#dlg');
+  d.innerHTML = `<form><h2 style="margin-top:0">Ver o saldo</h2><p class="small">A digital ainda não está ativada neste aparelho. Confirme com a senha do app e ative a digital em Ajustes.</p><label for="vs">Senha do app</label><input id="vs" type="password" autocomplete="off" required><button class="pri">Ver saldo</button><div class="acts"><button type="button" id="no">Cancelar</button></div></form>`;
+  d.querySelector('#no').onclick = () => d.close();
+  d.querySelector('form').onsubmit = async e => {
+    e.preventDefault();
+    const pass = d.querySelector('#vs').value;
+    try { await queue; const o = stored(); await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, await makeKey(pass, unb64(o.salt)), unb64(o.data)); }
+    catch (x) { return alert('Senha incorreta.'); }
+    d.close(); if (locked) return; aberto = true; render();
+  };
+  d.showModal();
+}
+const botaoSaldo = (cls = 'add') => btn(svg('cadeado') + `<span>${aberto ? 'Fechar saldo' : bio() ? 'Ver saldo com a digital' : 'Ver saldo'}</span>`, abrirSaldo, 'versaldo ' + cls);
+document.addEventListener('visibilitychange', () => { if (document.hidden && aberto) fecharSaldo(); });
 const money = v => (v / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 });
 /* calculadora dos campos de valor: aceita 1.200 + 350,50 - 80 x 2 */
 const numero = t => Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : /^\d{1,3}(\.\d{3})+$/.test(t) ? t.replace(/\./g, '') : t);
@@ -438,7 +475,7 @@ function vPainel() {
   const r = p.guardado > 0 ? rendimento(p.guardado, dayIn(month, 1), dayIn(addM(month, 1), 1), taxas()).liquido : 0;
   h += box(head('Dinheiro dos outros') + (p.guardado >= 0 ? row('Guardado com você no fim do mês<br><span class="small">adiantado para as próximas parcelas</span>', `<b>${brl(p.guardado)}</b>`) + (r ? row('Pode render no mês (estimativa)', `<b class="pos">${brl(r)}</b>`) : '')
     : row('Você adiantou e ainda falta receber', `<b class="neg">${brl(-p.guardado)}</b>`)) + btn('Ver quem paga', () => go('fora'), 'add'));
-  h += box(head('Sua conta no banco') + row('Saldo no fim do mês', brl(p.saldo)) + (p.ajuste ? row('Ajuste (saldo salvo ou data do pagamento)', `<b class="${cor(p.ajuste)}">${brl(p.ajuste)}</b>`) : '') + '<div class="small">A sobra é quanto o saldo mudou no mês. O ajuste é a diferença entre isso e Entrou menos Gastou.</div>');
+  h += box(head('Sua conta no banco') + row('Saldo no fim do mês', tot(p.saldo)) + botaoSaldo() + (p.ajuste ? row('Ajuste (saldo salvo ou data do pagamento)', `<b class="${cor(p.ajuste)}">${brl(p.ajuste)}</b>`) : '') + '<div class="small">A sobra é quanto o saldo mudou no mês. O ajuste é a diferença entre isso e Entrou menos Gastou.</div>');
   const cats = Object.entries(p.cats).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]);
   if (cats.length) h += box(head('Onde foi o seu dinheiro') + donut(cats));
   h += box(head('Entrou x Gastou em ' + ano) + chart(meses.map(m => ({ l: m.l, in: Math.max(0, m.entrou), out: Math.max(0, m.gasto) }))));
@@ -719,27 +756,30 @@ function vSaldo() {
   const ev = events(db), saved = db.snaps[snapDate];
   let total = 0;
   let h = `<h1>Saldo do dia</h1><input type="date" id="sd" aria-label="Dia" value="${snapDate}" data-m="snapDate" data-r>` + '<div class="box" style="margin-top:8px">';
-  db.accounts.filter(a => !a.off).forEach(a => {
+  if (!aberto) h += '<div class="small">O saldo está fechado. Abra para ver e salvar o saldo de cada conta.</div>' + botaoSaldo('pri');
+  else db.accounts.filter(a => !a.off).forEach(a => {
     const v = saved ? saved.values[a.id] || 0 : balance(db, snapDate, a.id, ev);
     total += v;
     h += `<div class="row"><span>${esc(a.name)}</span><input style="width:150px;text-align:right" inputmode="decimal" aria-label="Saldo ${esc(a.name)}" data-acc="${a.id}" value="${money(v)}"></div>`;
   });
-  h += row('<b>Total</b>', `<b id="tot">${brl(total)}</b>`) + `<div class="small">${saved ? 'Saldo salvo por você neste dia.' : 'Calculado pelo app. Confira no banco e salve.'}</div></div>`;
-  h += btn('Salvar saldo do dia', () => {
+  if (aberto) h += row('<b>Total</b>', `<b id="tot">${tot(total)}</b>`) + `<div class="small">${saved ? 'Saldo salvo por você neste dia.' : 'Calculado pelo app. Confira no banco e salve.'}</div>` + botaoSaldo();
+  h += '</div>';
+  if (aberto) h += btn('Salvar saldo do dia', () => {
     if (!need(snapDate && snapDate <= today(), 'Só dá para salvar saldo de hoje ou de dias passados.')) return;
     const values = {};
     document.querySelectorAll('[data-acc]').forEach(el => values[el.dataset.acc] = cents(el.value));
     db.snaps[snapDate] = { values, ts: Date.now() }; commit(); toast('Saldo salvo');
-  }, 'pri') + btn('+ Nova conta', () => editAccount(), 'add') + btn('Editar ou remover contas', () => form('Qual conta?', [{ k: 'id', label: 'Conta', type: 'select', options: opts(db.accounts) }], o => { setTimeout(() => editAccount(by(db.accounts, o.id))); }), 'add');
+  }, 'pri');
+  h += btn('+ Nova conta', () => editAccount(), 'add') + btn('Editar ou remover contas', () => form('Qual conta?', [{ k: 'id', label: 'Conta', type: 'select', options: opts(db.accounts) }], o => { setTimeout(() => editAccount(by(db.accounts, o.id))); }), 'add');
   const now = today(), next = ev.filter(e => (e.date > now || e.pending) && e.type !== 'recebido').slice(0, 30);
   let run = balance(db, now, null, ev);
-  h += '<h2>Projeção</h2>' + box(row('<b>Hoje</b>', `<b>${brl(run)}</b>`) + (next.map(e => {
+  h += '<h2>Projeção</h2>' + box(row('<b>Hoje</b>', `<b>${tot(run)}</b>`) + (next.map(e => {
     run += e.v;
-    return `<div class="row"><span>${dm(e.date)} ${esc(e.desc)}<br><span class="small">${esc(nameOf(db.accounts, e.accountId))}${e.pending ? ' · vencida, não marcada como paga' : ''}</span></span><span style="text-align:right">${e.v < 0 ? '−' : '+'} ${money(Math.abs(e.v))}<br><b>${money(run)}</b></span></div>`;
+    return `<div class="row"><span>${dm(e.date)} ${esc(e.desc)}<br><span class="small">${esc(nameOf(db.accounts, e.accountId))}${e.pending ? ' · vencida, não marcada como paga' : ''}</span></span><span style="text-align:right">${e.v < 0 ? '−' : '+'} ${money(Math.abs(e.v))}<br><b>${totN(run, money)}</b></span></div>`;
   }).join('') || '<div>Nada previsto.</div>'));
   h += btn('+ Entrada prevista', () => { inc = newInc(); tab = 'receitas'; render(); }, 'add') + btn('+ Saída prevista', () => { exp = newExp(); exp.method = 'Pix'; tab = 'lancar'; render(); }, 'add');
   const hist = Object.keys(db.snaps).sort().reverse().slice(0, 30);
-  if (hist.length) h += '<h2>Histórico salvo</h2>' + hist.map(d => btn(`<span class="row"><span>${br(d)}</span><b>${brl(Object.values(db.snaps[d].values).reduce((a, v) => a + v, 0))}</b></span>`, () => { snapDate = d; render(); scrollTo(0, 0); }, 'add')).join('');
+  if (hist.length) h += '<h2>Histórico salvo</h2>' + hist.map(d => btn(`<span class="row"><span>${br(d)}</span><b>${tot(Object.values(db.snaps[d].values).reduce((a, v) => a + v, 0))}</b></span>`, () => { snapDate = d; render(); scrollTo(0, 0); }, 'add')).join('');
   return h;
 }
 
@@ -793,9 +833,9 @@ function vResumo() {
   const cur = today().slice(0, 7), titulo = month < cur ? 'Como o mês fechou' : 'Previsão até o fim do mês';
   const sinal = v => (v < 0 ? '− ' : '+ ') + brl(Math.abs(v));
   h += box(`<h2>${titulo}</h2>` + (s.hoje != null ? row('Já aconteceu (até hoje)', `<b class="${s.hoje < 0 ? 'neg' : 'pos'}">${brl(s.hoje)}</b>`) : '')
-    + row('Saldo antes do mês', brl(s.ini)) + row('Entradas na conta', sinal(s.entradas)) + row('Recebido por fora', sinal(s.recebido)) + row('Saídas da conta', sinal(-s.saidas))
+    + row('Saldo antes do mês', tot(s.ini)) + row('Entradas na conta', sinal(s.entradas)) + row('Recebido por fora', sinal(s.recebido)) + row('Saídas da conta', sinal(-s.saidas))
     + (s.ajuste ? row('Ajuste do saldo salvo<br><span class="small">o que não foi lançado</span>', sinal(s.ajuste)) : '')
-    + row('Saldo no fim do mês', brl(s.fim)) + row(`<b>${s.sobra < 0 ? 'Faltou' : 'Sobrou'}</b>`, `<b class="${s.sobra < 0 ? 'neg' : 'pos'}">${brl(s.sobra)}</b>`));
+    + row('Saldo no fim do mês', tot(s.fim)) + botaoSaldo() + row(`<b>${s.sobra < 0 ? 'Faltou' : 'Sobrou'}</b>`, `<b class="${s.sobra < 0 ? 'neg' : 'pos'}">${brl(s.sobra)}</b>`));
   if (s.falta || s.vencidas) h += box((s.falta ? row('Ainda falta te pagarem', brl(s.falta)) + row('Sobra se te pagarem', `<b>${brl(s.sobra + s.falta)}</b>`) : '')
     + (s.vencidas ? row('<b class="neg">Vencido e não pago</b>', `<b class="neg">${brl(s.vencidas)}</b>`) : ''));
   h += box('<h2>Gastos e receitas do mês</h2>' + row('Receitas lançadas', brl(s.entrou)) + row('Gastos (faturas no vencimento)', brl(s.saiu)));
@@ -901,7 +941,7 @@ function vFluxo() {
   const resumo = box(head('Resumo do mês') + row('<b>Entrou no total</b>', `<b>${brl(p.entrouTotal)}</b>`) + row('<b>Saiu no total</b>', `<b>${brl(p.gastoTotal)}</b>`) + row('Por fora (sai das entradas e das saídas)', '− ' + brl(p.foraMes))
     + row('Entrada sua', brl(p.entrou)) + row('Saída sua', brl(p.gasto)) + (p.ajuste ? row('Ajuste (saldo salvo ou data do pagamento)', brl(p.ajuste)) : '')
     + row(`<b>${p.sobra < 0 ? 'Faltou' : 'Sobrou'}</b>`, `<b class="${p.sobra < 0 ? 'neg' : 'pos'}">${brl(p.sobra)}</b>`));
-  return '<h1>Fluxo do dia a dia</h1>' + monthNav() + resumo + help('O <b>✓</b> marca o dia em que você salvou o saldo. O saldo salvo vale mais que a conta dos lançamentos até aquele dia, e o número ao lado do ✓ mostra a diferença.') + box(`<div class="scroll"><table class="fluxo"><tr><th>Dia</th><th>Entrada</th><th>Saída</th><th>Diário</th><th>Saldo</th></tr>${days.map(d => `<tr><td>${d.slice(8)}</td><td>${sum(d, ['entrada', 'recebido'])}</td><td>${sum(d, ['saida'])}</td><td>${sum(d, ['diario'])}</td><td>${db.prefs.hide ? '••' : money(balance(db, d, null, ev))}${ajuste(d)}</td></tr>`).join('')}</table></div>${days.length ? '' : '<div class="small">Sem movimentos neste mês.</div>'}`);
+  return '<h1>Fluxo do dia a dia</h1>' + monthNav() + botaoSaldo() + resumo + help('O <b>✓</b> marca o dia em que você salvou o saldo. O saldo salvo vale mais que a conta dos lançamentos até aquele dia, e o número ao lado do ✓ mostra a diferença.') + box(`<div class="scroll"><table class="fluxo"><tr><th>Dia</th><th>Entrada</th><th>Saída</th><th>Diário</th><th>Saldo</th></tr>${days.map(d => `<tr><td>${d.slice(8)}</td><td>${sum(d, ['entrada', 'recebido'])}</td><td>${sum(d, ['saida'])}</td><td>${sum(d, ['diario'])}</td><td>${totN(balance(db, d, null, ev), money)}${ajuste(d)}</td></tr>`).join('')}</table></div>${days.length ? '' : '<div class="small">Sem movimentos neste mês.</div>'}`);
 }
 function vAno() {
   const cards = db.cards, inv = invoices(db).filter(i => i.due.startsWith(String(year)));
@@ -963,15 +1003,15 @@ function vInicio() {
   const s = monthSummary(db, ym), saldo = balance(db, now, null, ev), fim = balance(db, dayIn(ym, 31), null, ev), neg = firstNegative(ev);
   const up = upcoming(ev, 15), best = bestCards(db, now)[0], mes = MES[+ym.slice(5) - 1].toLowerCase(), hora = new Date().getHours();
   let h = `<div class="top"><div><h1>${hora < 12 ? 'Bom dia' : hora < 18 ? 'Boa tarde' : 'Boa noite'}</h1><div class="small">${mesNome(ym)}${window.cloudShort ? cloudShort() : ''}</div></div><div class="tools">${btn(svg(db.prefs.hide ? 'fechado' : 'olho'), () => { db.prefs.hide = !db.prefs.hide; commit(); }, 'round')}${btn(svg('cadeado'), lockScreen, 'round')}</div></div><div class="grid">`;
-  h += `<div class="hero wide">Saldo hoje<b class="big">${brl(saldo)}</b><span class="soft">Fim de ${mes}: ${brl(fim)}</span><div class="quick">${[['lancar', 'Despesa'], ['receitas', 'Receita'], ['saldo', 'Saldo'], ['cartoes', 'Cartões']].map(([id, t]) => btn(svg(id) + `<span>${t}</span>`, () => go(id))).join('')}</div></div>`;
-  if (neg) h += `<div class="box alert wide"><b>Atenção:</b> o saldo fica negativo em ${br(neg.date)} (${brl(neg.v)}). ${link('Ver o calendário', () => { month = neg.date.slice(0, 7); calDay = neg.date; go('calendario'); })}</div>`;
+  h += `<div class="hero wide">Saldo hoje<b class="big">${tot(saldo)}</b><span class="soft">Fim de ${mes}: ${tot(fim)}</span>${botaoSaldo('noheroi')}<div class="quick">${[['lancar', 'Despesa'], ['receitas', 'Receita'], ['saldo', 'Saldo'], ['cartoes', 'Cartões']].map(([id, t]) => btn(svg(id) + `<span>${t}</span>`, () => go(id))).join('')}</div></div>`;
+  if (neg) h += `<div class="box alert wide"><b>Atenção:</b> o saldo fica negativo em ${br(neg.date)}${aberto ? ` (${brlRaw(neg.v)})` : ''}. ${link('Ver o calendário', () => { month = neg.date.slice(0, 7); calDay = neg.date; go('calendario'); })}</div>`;
   h += `<div class="kpis wide">${[['Entra no mês', s.entrou, 'pos'], ['Sai no mês', s.saiu, ''], ['Falta te pagarem', s.fora.filter(f => f.date >= foraDesde(db)).reduce((t, f) => t + Math.max(0, f.v - got(f.key)), 0), ''], ['Sobra', s.sobra, s.sobra < 0 ? 'neg' : 'pos']].map(([t, v, c]) => `<div class="box"><span class="small">${t}</span><b class="${c}">${brl(v)}</b></div>`).join('')}</div>`;
   const pct = s.entrou ? Math.round(Math.max(0, s.saiu - s.marcado) / s.entrou * 100) : 0;
   h += btn('Painel do mês: o que é seu, mês a mês', () => { month = ym; go('painel'); }, 'pri wide');
   h += bloco('como', box(head('Como está o mês') + (s.entrou ? `<p class="lead">De cada R$ 100 que entram, <b>R$ ${pct}</b> são gastos seus.</p>${bar(Math.max(0, s.saiu - s.marcado), s.entrou, pct <= 70 ? 'Folga boa' : pct <= 100 ? 'Atenção: pouca folga' : 'Gastando mais do que entra')}` : '<p class="lead">Nenhuma entrada lançada neste mês.</p>') + (db.meta ? `<div class="small">${s.sobra >= db.meta ? '✓ Meta de sobra atingida' : 'Faltam ' + brl(db.meta - s.sobra) + ' para a meta de sobra'}</div>` : '')));
   h += bloco('proximos', box(head('Próximos 15 dias', link('Calendário', () => go('calendario'))) + (up.map(e => `<div class="row"><span class="date"><b>${e.date.slice(8)}</b>${MES[+e.date.slice(5, 7) - 1].slice(0, 3)}</span><span>${esc(e.desc)}</span><span>${brl(-e.v)}</span></div>`).join('') || '<div class="small">Nada a pagar.</div>') + (best ? `<div class="best"><span>Para comprar hoje use o <b>${esc(best.c.name)}</b>: só paga em ${br(best.due)}.</span></div>` : '') + btn('Me avisar um dia antes (calendário)', exportIcs, 'add')));
   const months = Array.from({ length: 6 }, (_, i) => { const m = addM(ym, i), x = monthSummary(db, m); return { l: MES[+m.slice(5) - 1].slice(0, 3), in: x.entrou, out: x.saiu, v: balance(db, dayIn(m, 31), null, ev) }; });
-  h += bloco('previsto', box(head('Saldo previsto', link('Ano', () => go('ano'))) + lineChart(months) + '<div class="small">Considera só o que já está lançado.</div>'));
+  h += bloco('previsto', box(head('Saldo previsto', link('Ano', () => go('ano'))) + (aberto ? lineChart(months) + '<div class="small">Considera só o que já está lançado.</div>' : '<div class="small">O saldo está fechado.</div>' + botaoSaldo())));
   h += bloco('fluxo', box(head('Entra x Sai') + chart(months)));
   const cat = Object.entries(byCategory(db, ym)).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]);
   h += bloco('categorias', box(head('Para onde vai o dinheiro', link('Extrato', () => go('extrato'))) + donut(cat)));
@@ -1030,10 +1070,10 @@ function vCalendario() {
   let h = '<h1>Calendário</h1>' + monthNav() + help('Verde é dinheiro entrando e amarelo é conta ou gasto saindo. O número pequeno é o saldo previsto no fim do dia, em reais. Toque num dia para ver os detalhes.') + '<div class="cal">' + ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'].map(d => `<em>${d}</em>`).join('') + '<span></span>'.repeat(first);
   for (let d = 1; d <= last; d++) {
     const date = dayIn(month, d), list = ev.filter(e => e.date === date && e.type !== 'transf'), bal = balance(db, date, null, ev);
-    h += btn(`${d}<small class="${bal < 0 ? 'neg' : ''}">${db.prefs.hide ? '••' : Math.round(bal / 100).toLocaleString('pt-BR')}</small><u>${list.some(e => e.v > 0) ? '<i class="in"></i>' : ''}${list.some(e => e.v < 0) ? '<i class="out"></i>' : ''}</u>`, () => { calDay = date; render(); }, date === calDay ? 'on' : '');
+    h += btn(`${d}<small class="${aberto && bal < 0 ? 'neg' : ''}">${totN(bal, v => Math.round(v / 100).toLocaleString('pt-BR'))}</small><u>${list.some(e => e.v > 0) ? '<i class="in"></i>' : ''}${list.some(e => e.v < 0) ? '<i class="out"></i>' : ''}</u>`, () => { calDay = date; render(); }, date === calDay ? 'on' : '');
   }
   const list = ev.filter(e => e.date === calDay && e.type !== 'transf');
-  h += '</div><h2>' + br(calDay) + '</h2>' + box((list.map(e => row(esc(e.desc), brl(e.v))).join('') || 'Sem movimentos.') + row('<b>Saldo no fim do dia</b>', `<b>${brl(balance(db, calDay, null, ev))}</b>`));
+  h += '</div><h2>' + br(calDay) + '</h2>' + box((list.map(e => row(esc(e.desc), brl(e.v))).join('') || 'Sem movimentos.') + row('<b>Saldo no fim do dia</b>', `<b>${tot(balance(db, calDay, null, ev))}</b>`) + botaoSaldo());
   return h + btn('Ver tabela do mês', () => go('fluxo'), 'add') + btn('Levar vencimentos para o calendário do celular', exportIcs, 'add');
 }
 function exportIcs() {
@@ -1109,7 +1149,7 @@ function vMenu() {
 function vAjustes() {
   let h = '<h1>Ajustes</h1><div class="grid">';
   h += box('<h2>Backup</h2><div class="small">Importar substitui o que está neste aparelho. O backup com senha só abre com a senha de quando foi criado. Se esquecer a senha, só o backup sem senha recupera.</div>' + btn('Exportar backup com senha', exportProtegido, 'pri') + btn('Exportar sem senha', exportAberto, 'add') + '<label for="imp">Importar backup ou dados iniciais</label><input type="file" id="imp">');
-  h += box('<h2>Segurança</h2><div class="small">O app pede a senha quando você fecha e abre (ou atualiza a página) e depois do tempo sem uso escolhido abaixo. Trocar de aba ou de app não bloqueia antes disso.</div>' + (bio() ? btn('Desativar digital', () => { localStorage.removeItem(BIO); render(); }, 'add') : window.PublicKeyCredential ? btn('Ativar digital', enableBio, 'add') : '') + [5, 10].map(m => btn(((db.prefs.lock || 5) === m ? '✓ ' : '') + `Bloquear após ${m} minutos sem uso`, () => { db.prefs.lock = m; commit(); }, 'add')).join('') + btn('Trocar senha', changePassword, 'add') + btn('Bloquear agora', lockScreen, 'add'));
+  h += box('<h2>Segurança</h2><div class="small">O app pede a senha quando você fecha e abre (ou atualiza a página) e depois do tempo sem uso escolhido abaixo. Trocar de aba ou de app não bloqueia antes disso.</div>' + (bio() ? btn('Desativar digital', async () => { if (await confirmaDigital()) { localStorage.removeItem(BIO); aberto = false; render(); } }, 'add') : window.PublicKeyCredential ? btn('Ativar digital', enableBio, 'add') : '') + [5, 10].map(m => btn(((db.prefs.lock || 5) === m ? '✓ ' : '') + `Bloquear após ${m} minutos sem uso`, () => { db.prefs.lock = m; commit(); }, 'add')).join('') + btn('Trocar senha', changePassword, 'add') + btn('Bloquear agora', lockScreen, 'add'));
   if (window.cloudBox) h += cloudBox();
   h += box('<h2>Aparência</h2>' + '<label>Tema</label>' + chips([['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Escuro']], tema(), v => { db.prefs.tema = v; db.prefs.dark = v === 'dark'; save(); }) + '<label>Cor</label>' + chips(CORES, db.prefs.cor || 'verde', v => { db.prefs.cor = v; save(); }) + '<label>Tamanho da letra</label>' + chips([['', 'Normal'], ['g', 'Grande']], db.prefs.grande ? 'g' : '', v => { db.prefs.grande = v === 'g'; save(); }) + btn('Escolher o que aparece no Início', personalizar, 'add') + btn(db.prefs.hide ? 'Mostrar valores' : 'Ocultar valores', () => { db.prefs.hide = !db.prefs.hide; commit(); }, 'add') + btn('Rever apresentação', tour, 'add'));
   h += box('<h2>Categorias</h2>' + db.cats.map(c => c === 'Por Fora' ? row(c, 'fixa') : btn(esc(c), () => form('Categoria', [{ k: 'name', label: 'Nome', value: c }], o => {
@@ -1249,7 +1289,7 @@ document.addEventListener('focusin', e => { if (campoValor(e.target)) calculador
 document.addEventListener('input', e => {
   if (!campoValor(e.target)) return;
   previa(e.target);
-  if (e.target.dataset.acc !== undefined) $('#tot').textContent = brl([...document.querySelectorAll('[data-acc]')].reduce((a, x) => a + cents(x.value), 0));
+  if (e.target.dataset.acc !== undefined) $('#tot').textContent = tot([...document.querySelectorAll('[data-acc]')].reduce((a, x) => a + cents(x.value), 0));
 });
 // ao sair do campo, a conta vira o resultado
 document.addEventListener('focusout', e => {
