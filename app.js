@@ -255,6 +255,13 @@ const sure = msg => confirm(msg);
 const day = n => Number.isInteger(n) && n >= 1 && n <= 31;
 
 /* ---------- Lançar despesa ---------- */
+/* próximo melhor dia (hoje conta) de um cartão que usa "dias antes do vencimento" */
+function bestDate(c) {
+  if (c.openDue && c.openClose && today() <= c.openClose) return c.openClose;
+  let m = today().slice(0, 7);
+  while (melhorDia(c, m) < today()) m = addM(m, 1);
+  return melhorDia(c, m);
+}
 function avisoMensalidade(card, data, n, primeira) {
   const l = parcelasComMensalidade(card, data, n, primeira);
   if (!l.length) return '';
@@ -275,7 +282,7 @@ function parcHtml() {
   const first = invoiceDue(card, exp.date), o = taxas(), todos = compararCartoes(db, total, n, exp.date, o), meu = simular(card, total, n, exp.date, o), melhor = todos[0];
   if (melhor && melhor.c.id !== card.id && melhor.total > meu.total) lim += `<div class="best"><span>Contando cashback e rendimento, o <b>${esc(melhor.c.name)}</b> deixa ${brl(melhor.total - meu.total)} a mais.</span></div>`;
   lim += box(row('Rendimento líquido até quitar', `<b class="pos">${brl(meu.liquido)}</b>`) + (meu.cb ? row('Cashback (desconto nas próximas faturas)', `<b class="pos">${brl(meu.cb)}</b>`) : '') + row('Sobra para você', `<b class="pos">${brl(meu.total)}</b>`) + row('Último pagamento', `${br(meu.ultimo)} (${MES[+meu.ultimo.slice(5, 7) - 1]})`));
-  return lim + box(split(total, n).map((v, i) => row(`${i + 1}/${n} · fatura ${br(i ? dayIn(addM(first.slice(0, 7), i), card.due) : first)}`, brl(v))).join(''));
+  return lim + box(split(total, n).map((v, i) => row(`${i + 1}/${n} · fatura ${br(semMesPulado(card, i ? dayIn(addM(first.slice(0, 7), i), card.due) : first))}`, brl(v))).join(''));
 }
 function recentes() {
   const seen = new Set();
@@ -403,7 +410,8 @@ function editCard(c) {
   form(c ? 'Editar cartão' : 'Novo cartão', [
     { k: 'name', label: 'Nome', value: n.name }, { k: 'ic', label: 'Ícone (até 2 letras)', value: n.ic },
     { k: 'color', label: 'Cor do ícone', type: 'select', value: n.color, options: Object.keys(COLORS).map(x => [x, COLORS[x][2]]) },
-    { k: 'due', label: 'Dia do vencimento', type: 'number', value: n.due }, { k: 'best', label: 'Melhor dia de compra', type: 'number', value: n.best },
+    { k: 'due', label: 'Dia do vencimento', type: 'number', value: n.due }, { k: 'best', label: 'Melhor dia de compra (se for sempre o mesmo dia)', type: 'number', value: n.best },
+    { k: 'antes', label: 'Ou: melhor dia é quantos dias antes do vencimento? (vazio = usa o dia acima)', type: 'number', value: n.antes || '' },
     { k: 'limit', label: 'Limite do cartão (opcional)', type: 'money', value: n.limit },
     { k: 'first', label: 'Primeira fatura só em (opcional)', type: 'month', value: n.first || '' },
     { k: 'accountId', label: 'Fatura sai da conta', type: 'select', value: n.accountId, options: opts(db.accounts) },
@@ -416,17 +424,22 @@ function editCard(c) {
     { k: 'feeOff', label: 'Já sou isento (salário, investimento ou promoção)', type: 'checkbox', value: !!n.feeOff },
     { k: 'feeFrom', label: 'Mensalidade começa a ser cobrada em (avisa nas parcelas)', type: 'month', value: feeDesde(n) },
     { k: 'cbTiers', label: 'Cashback extra por fatura, além do % acima (1500:0,5 = a partir de R$ 1.500 volta 0,5%; separe faixas com ;)', value: n.cbTiers || '' },
-    { k: 'openDue', label: 'Só para cartão novo: fatura aberta vence em', type: 'date', value: n.openDue },
-    { k: 'openClose', label: 'e fecha em (melhor data)', type: 'date', value: n.openClose }
+    { k: 'openDue', label: 'Cartão novo ou vencimento trocado: fatura aberta vence em', type: 'date', value: n.openDue },
+    { k: 'openClose', label: 'e o melhor dia depois dela é', type: 'date', value: n.openClose },
+    { k: 'pula', label: 'Troquei o vencimento: o mês anterior a essa fatura fica sem fatura', type: 'checkbox', value: !!n.pula }
   ], o => {
-    if (!need(o.name, 'Dê um nome ao cartão.') || !need(day(o.due) && day(o.best), 'Dias de 1 a 31.')) return false;
+    if (!need(o.name, 'Dê um nome ao cartão.') || !need(day(o.due) && (day(o.best) || (o.antes > 0 && !o.best)), 'Dias de 1 a 31.')) return false;
     o.ic = o.ic.slice(0, 2).toUpperCase();
     o.cb = Number(o.cb.replace('%', '').replace(',', '.')) || 0;
     if (!need(o.cb >= 0 && o.cb <= 20, 'Cashback de 0 a 20%.')) return false;
     o.cbTiers = o.cbTiers.trim();
     if (!need(o.fee >= 0 && o.feeFree >= 0, 'Mensalidade e fatura de isenção não podem ser negativas.')) return false;
     if (!need(!o.cbTiers || faixasCb(o.cbTiers).length === o.cbTiers.split(';').filter(x => x.trim()).length, 'Cashback por fatura: use valor:percentual, ex.: 1500:0,5; 3000:1')) return false;
-    if (c) Object.assign(c, o); else db.cards.push({ id: uid(), openFrom: '', ...o });
+    if (!need(Number.isInteger(o.antes) && o.antes >= 0 && o.antes <= 25, 'Dias antes do vencimento: de 1 a 25 (ou vazio).')) return false;
+    /* a fatura aberta começou cerca de dois meses antes do melhor dia que a encerra */
+    o.best = o.best || (c && c.best) || 1;
+    o.openFrom = !(o.openDue && o.openClose) ? '' : c && c.openDue === o.openDue && c.openClose === o.openClose && !!c.pula === o.pula ? c.openFrom || '' : dayIn(addM(o.openClose.slice(0, 7), o.pula ? -2 : -1), Number(o.openClose.slice(8)));
+    if (c) Object.assign(c, o); else db.cards.push({ id: uid(), ...o });
     applyDue(db);
   }, c && (() => {
     const open = invoices(db).filter(i => i.cardId === c.id).reduce((s, i) => s + Math.max(0, i.open), 0);
@@ -481,7 +494,7 @@ function vCartoes() {
   h += '<div class="grid">' + db.cards.filter(c => !c.off).map(c => {
     const next = all.find(i => i.cardId === c.id && i.open > 0);
     const used = limitUsed(db, c.id, today(), all), livre = c.limit - used;
-    return `<div class="box cartao" style="--c:${(COLORS[c.color] || COLORS.Escuro)[0]}">` + (`<div class="row">${icon(c)}<span><b>${esc(c.name)}</b><br><span class="small">Vence ${c.due} · compra ${c.best}<br>${next ? dm(next.due) + ' · ' + brl(next.open) : 'Sem fatura'}</span></span>${btn('Editar', () => editCard(c))}</div>${c.limit ? `<div class="row"><span>${livre < 0 ? 'Limite estourado em' : 'Limite disponível'}</span><b class="big-lim ${livre < 0 ? 'neg' : 'pos'}">${brl(Math.abs(livre))}</b></div>${bar(used, c.limit, 'Usado ' + brl(used) + ' de ' + brl(c.limit))}` : `<div class="small">Sem limite cadastrado${used ? ' · em aberto ' + brl(used) : ''}</div>`}${btn('Ver faturas de cada mês', () => verFaturas(c.id), 'add')}${btn(c.limit ? 'Mudar limite' : 'Colocar limite', () => editLimit(c), 'add')}</div>`);
+    return `<div class="box cartao" style="--c:${(COLORS[c.color] || COLORS.Escuro)[0]}">` + (`<div class="row">${icon(c)}<span><b>${esc(c.name)}</b><br><span class="small">Vence ${c.due} · compra ${c.antes > 0 ? dm(bestDate(c)) : c.best}<br>${next ? dm(next.due) + ' · ' + brl(next.open) : 'Sem fatura'}</span></span>${btn('Editar', () => editCard(c))}</div>${c.limit ? `<div class="row"><span>${livre < 0 ? 'Limite estourado em' : 'Limite disponível'}</span><b class="big-lim ${livre < 0 ? 'neg' : 'pos'}">${brl(Math.abs(livre))}</b></div>${bar(used, c.limit, 'Usado ' + brl(used) + ' de ' + brl(c.limit))}` : `<div class="small">Sem limite cadastrado${used ? ' · em aberto ' + brl(used) : ''}</div>`}${btn('Ver faturas de cada mês', () => verFaturas(c.id), 'add')}${btn(c.limit ? 'Mudar limite' : 'Colocar limite', () => editLimit(c), 'add')}</div>`);
   }).join('') + '</div>' + btn('+ Novo cartão', () => editCard(), 'add');
   const open = all.filter(i => i.open > 0).slice(0, 12);
   if (open.length) h += '<h2>Faturas em aberto</h2>' + open.map(invoiceBox).join('');
