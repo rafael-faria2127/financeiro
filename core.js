@@ -35,12 +35,25 @@ const mesSalto = card => card.salto || (card.pula && card.openDue ? addM(card.op
 /* card.datas['AAAA-MM'] = { due, fechou }: a fatura daquele mês tem outro vencimento e, se já fechou, não recebe compra nova */
 const dataDe = (card, d) => ((card.datas || {})[d.slice(0, 7)] || {}).due || d;
 function faturaDe(card, first, i, pulo = 0) {
-  const salto = mesSalto(card), ini = first.slice(0, 7);
-  let m = addM(ini, i), mudou = i > 0;
-  if (salto && ini <= salto && m >= salto) { m = addM(m, 1); mudou = true; }
-  if (pulo) { const de = m; m = addM(m, pulo); mudou = true; if (salto && de < salto && m >= salto) m = addM(m, 1); }
-  if (!mudou) return dataDe(card, first);
-  return dataDe(card, (card.openDue || '').startsWith(m) ? card.openDue : dayIn(m, card.due));
+  const saltos = mesesSaltados(card), ini = first.slice(0, 7);
+  let m = addM(ini, i);
+  saltos.forEach(s => { if (ini <= s && m >= s) m = addM(m, 1); });
+  if (pulo) { const de = m; m = addM(m, pulo); saltos.forEach(s => { if (de < s && m >= s) m = addM(m, 1); }); }
+  return vencDoMes(card, m);
+}
+/* uma data por cartão e por mês, para nunca haver duas faturas do mesmo cartão no mesmo mês */
+const vencDoMes = (card, m) => dataDe(card, (card.openDue || '').startsWith(m) ? card.openDue : dayIn(m, card.due));
+/* meses sem fatura: os das trocas antigas e o da troca atual */
+const mesesSaltados = card => [...new Set([...(card.saltos || []), mesSalto(card)])].filter(Boolean).sort();
+/* Antes de mudar o dia do cartão: o parcelamento já cobrado (fatura fechada ou parcela paga) guarda o mês em que estava,
+   para não embaralhar nem dobrar parcela. O que ainda está na fatura aberta segue o dia novo (corrige digitação errada). */
+function fixarParcelas(db, card, hoje) {
+  const aberta = invoiceDue(card, hoje).slice(0, 7), pagas = paidKeys(db);
+  db.expenses.forEach(e => {
+    if (e.cardId !== card.id || e.method !== 'Crédito' || !(e.n > 1) || e.invMonth) return;
+    const m = invoiceDue(card, e.date).slice(0, 7);
+    if (m < aberta || pagas.has(e.id + ':0')) e.invMonth = m;
+  });
 }
 function dueNormal(card, d) {
   if (card.openClose && card.openDue && d < card.openClose && d >= (card.openFrom || '0000')) return card.openDue;
@@ -546,4 +559,4 @@ function merge3(base, mine, theirs) {
   out.prefs = mine.prefs;
   return out;
 }
-if (typeof module !== 'undefined') module.exports = { ganhoParcelas, mesSalto, faturaDe, painelMes, receitaFora, cbElegivel, cbValeDia, feriados, ehUtil, proxUtil, simular, aVista, estrategia, taxaDia, diasUteis, rendimento, compararCartoes, REND, findInstallments, joinInstallments, foraDesde, netRefunds, pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
+if (typeof module !== 'undefined') module.exports = { fixarParcelas, mesesSaltados, ganhoParcelas, mesSalto, faturaDe, painelMes, receitaFora, cbElegivel, cbValeDia, feriados, ehUtil, proxUtil, simular, aVista, estrategia, taxaDia, diasUteis, rendimento, compararCartoes, REND, findInstallments, joinInstallments, foraDesde, netRefunds, pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };

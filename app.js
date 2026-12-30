@@ -442,8 +442,14 @@ function editCard(c) {
     // depois que a primeira fatura nova venceu, o mês pulado fica gravado: só um novo dia de vencimento troca
     const gravado = antigo && today() > dayIn(addM(antigo, 1), c.due) && !(novo && +o.due !== +c.due);
     o.salto = gravado ? antigo : !o.pula ? '' : novo || antigo;
+    // uma troca anterior que já valeu continua valendo depois de uma nova
+    if (c && antigo && o.salto !== antigo && today().slice(0, 7) >= antigo) o.saltos = [...new Set([...(c.saltos || []), antigo])];
+    if (c && (+o.due !== +c.due || +o.best !== +c.best || o.antes !== (c.antes || 0))) fixarParcelas(db, c, today());
+    const mudouDia = c && +o.due !== +c.due;
     o.openFrom = !(o.openDue && o.openClose) ? '' : c && c.openDue === o.openDue && c.openClose === o.openClose && !!c.pula === o.pula ? c.openFrom || '' : dayIn(addM(o.openClose.slice(0, 7), o.pula ? -2 : -1), Number(o.openClose.slice(8)));
     if (c) Object.assign(c, o); else db.cards.push({ id: uid(), ...o });
+    // fatura deste mês em diante já paga acompanha o dia novo, para não abrir outra no mesmo mês
+    if (mudouDia) db.paid.forEach(p => { if (p.cardId === c.id && p.due.slice(0, 7) >= today().slice(0, 7)) p.due = vencDoMes(c, p.due.slice(0, 7)); });
     applyDue(db);
   }, c && (() => {
     const open = invoices(db).filter(i => i.cardId === c.id).reduce((s, i) => s + Math.max(0, i.open), 0);
@@ -1275,7 +1281,8 @@ function valid(o) {
   return o && (o.v === 1 || (o.v === 2 && o.merge === true)) && Object.keys(b).every(k => !(k in o) || (Array.isArray(b[k]) === Array.isArray(o[k]) && typeof b[k] === typeof o[k]))
     && ['accounts', 'cards', 'expenses', 'incomes', 'fixed', 'people', 'goals', 'debts', 'transfers'].every(k => (o[k] || []).every(safeId))
     && (o.expenses || []).every(e => Number.isFinite(e.value) && Number.isInteger(e.n || 1)) && (o.cards || []).every(c => Number.isInteger(c.due) && Number.isInteger(c.best)
-      && Object.entries(c.datas || {}).every(([m, x]) => /^\d{4}-\d{2}$/.test(m) && x && [x.due, x.fechou].every(d => !d || /^\d{4}-\d{2}-\d{2}$/.test(d))));
+      && Object.entries(c.datas || {}).every(([m, x]) => /^\d{4}-\d{2}$/.test(m) && x && [x.due, x.fechou].every(d => !d || /^\d{4}-\d{2}-\d{2}$/.test(d)))
+      && (c.saltos === undefined || (Array.isArray(c.saltos) && c.saltos.every(m => /^\d{4}-\d{2}$/.test(m)))));
 }
 
 /* ---------- base ---------- */
