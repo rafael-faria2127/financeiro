@@ -257,6 +257,8 @@ const day = n => Number.isInteger(n) && n >= 1 && n <= 31;
 /* ---------- Lançar despesa ---------- */
 /* próximo melhor dia (hoje conta) de um cartão que usa "dias antes do vencimento" */
 function bestDate(c) {
+  // a fatura fechou ontem (fechamento marcado nela): hoje é o melhor dia
+  if (c.antes > 0 && Object.values(c.datas || {}).some(x => x.fechou && diffDays(x.fechou, today()) === 1)) return today();
   if (c.openDue && c.openClose && today() <= c.openClose) return c.openClose;
   let m = today().slice(0, 7);
   while (melhorDia(c, m) < today() || ((c.datas || {})[m] || {}).fechou) m = addM(m, 1); // fatura já fechada não conta

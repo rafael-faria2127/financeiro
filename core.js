@@ -55,6 +55,25 @@ function fixarParcelas(db, card, hoje) {
     if (m < aberta || pagas.has(e.id + ':0')) e.invMonth = m;
   });
 }
+/* Ajuste único pedido em 30/12/2026: o PicPay passa a fechar 7 dias antes do vencimento. A fatura de janeiro,
+   já fechada em 29/12, fica como está, e o que já foi cobrado não muda de mês. A marca aj7 impede repetir. */
+function ajustarPicpay(db, hoje) {
+  const c = db.cards.find(x => x.id === 'picpay');
+  if (!c || c.aj7 || c.due !== 5 || c.best !== 30) return false;
+  if (c.antes > 0) return (c.aj7 = true); // já ajustado à mão: só marca
+  // compra à vista de fatura já fechada também guarda o mês (os parcelados ficam por conta do fixarParcelas)
+  const aberta = invoiceDue(c, hoje).slice(0, 7);
+  db.expenses.forEach(e => {
+    if (e.cardId !== c.id || e.method !== 'Crédito' || e.n > 1 || e.invMonth) return;
+    const m = invoiceDue(c, e.date).slice(0, 7);
+    if (m < aberta) e.invMonth = m;
+  });
+  fixarParcelas(db, c, hoje);
+  if (!((c.datas || {})['2027-01'] || {}).fechou) c.datas = { ...c.datas, '2027-01': { ...(c.datas || {})['2027-01'], fechou: '2026-12-29' } };
+  c.antes = 7;
+  c.aj7 = true;
+  return true;
+}
 function dueNormal(card, d) {
   if (card.openClose && card.openDue && d < card.openClose && d >= (card.openFrom || '0000')) return card.openDue;
   if (card.antes > 0) { // o melhor dia é "antes" dias antes do vencimento, então muda com o tamanho do mês
@@ -361,6 +380,7 @@ function applyDue(db, now = today()) {
     const card = db.cards.find(c => c.id === inv.cardId);
     if (inv.open > 0 && card && card.auto !== false && inv.due <= now) { payInvoice(db, inv, inv.due, card.accountId, Date.parse(inv.due)); n++; }
   });
+  if (ajustarPicpay(db, now)) n++;
   db.fixed.filter(f => (f.mode === 'conta' || f.mode === 'receita') && f.auto !== false).forEach(f => fixedMonths(f, now.slice(0, 7)).forEach(ym => {
     const k = f.id + '|' + ym, date = dayIn(ym, f.day), v = fixedValue(f, ym);
     if (date <= now && v != null && !db.fixedPaid[k]) { db.fixedPaid[k] = { v, date, accountId: f.accountId, name: f.name, in: f.mode === 'receita', ts: Date.parse(date) }; n++; }
@@ -533,6 +553,13 @@ function byCategory(db, ym) {
 }
 /* junta o que mudou neste aparelho (mine) e na nuvem (theirs) desde a última sincronização (base) */
 function merge3(base, mine, theirs) {
+  // este aparelho já ajustou o PicPay: ajusta cópias das outras versões, para o ajuste não passar por cima do que mudou nelas
+  if ((mine.cards || []).some(c => c.aj7)) [base, theirs] = [base, theirs].map(o => {
+    if (!o || !o.cards || !o.expenses) return o;
+    const x = JSON.parse(JSON.stringify(o));
+    ajustarPicpay(x, today());
+    return x;
+  });
   const b = base || blank(), same = (x, y) => JSON.stringify(x) === JSON.stringify(y), pick = (o, m, t) => same(m, o) ? t : m;
   const out = { ...blank() };
   Object.keys(out).forEach(k => { const v = pick(b[k], mine[k], theirs[k]); if (v !== undefined) out[k] = v; });
@@ -559,4 +586,4 @@ function merge3(base, mine, theirs) {
   out.prefs = mine.prefs;
   return out;
 }
-if (typeof module !== 'undefined') module.exports = { fixarParcelas, mesesSaltados, ganhoParcelas, mesSalto, faturaDe, painelMes, receitaFora, cbElegivel, cbValeDia, feriados, ehUtil, proxUtil, simular, aVista, estrategia, taxaDia, diasUteis, rendimento, compararCartoes, REND, findInstallments, joinInstallments, foraDesde, netRefunds, pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
+if (typeof module !== 'undefined') module.exports = { ajustarPicpay, melhorDia, fixarParcelas, mesesSaltados, ganhoParcelas, mesSalto, faturaDe, painelMes, receitaFora, cbElegivel, cbValeDia, feriados, ehUtil, proxUtil, simular, aVista, estrategia, taxaDia, diasUteis, rendimento, compararCartoes, REND, findInstallments, joinInstallments, foraDesde, netRefunds, pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
