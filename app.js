@@ -1117,9 +1117,22 @@ function vInicio() {
 }
 
 /* ---------- Extrato ---------- */
-function allTx() {
-  const t = [];
-  db.expenses.forEach(e => t.push({ type: 'despesa', date: e.method === 'Crédito' && e.imported ? dayIn(e.invMonth, 1) : e.date, desc: e.desc || e.cat, cat: e.cat, v: -e.value, sub: e.method === 'Crédito' ? nameOf(db.cards, e.cardId) + (e.n > 1 ? ' ' + e.n + 'x' : '') + (e.imported && e.invMonth ? ' · fatura ' + mesNome(addM(e.invMonth, (db.moved || {})[e.id] || 0)) : '') : e.method, who: e.personId ? nameOf(db.people, e.personId) : '', edit: () => editExpense(e) }));
+/* Compra no cartão sai do seu bolso na fatura: cada parcela entra no mês em que vence.
+   "compras" mostra o outro lado, a compra inteira no dia em que foi feita. */
+function allTx(compras, ref = month) {
+  const t = [], cur = today().slice(0, 7), quem = id => id ? nameOf(db.people, id) : '';
+  db.expenses.filter(e => compras ? e.method === 'Crédito' : e.method !== 'Crédito').forEach(e => t.push({ type: compras ? 'compra' : 'despesa', date: compras && e.imported && e.invMonth ? dayIn(e.invMonth, 1) : e.date, desc: e.desc || e.cat, cat: e.cat, v: -e.value, sub: compras ? [nameOf(db.cards, e.cardId), e.n > 1 && e.n + 'x'].filter(Boolean).join(' · ') : e.method, who: quem(e.personId), edit: () => editExpense(e) }));
+  if (compras) return t.sort((a, b) => b.date.localeCompare(a.date));
+  invoices(db).forEach(inv => inv.items.forEach(c => {
+    const [a, b] = c.key.split(':'), fixa = a === 'fix', f = fixa && db.fixed.find(x => String(x.id) === b), e = !fixa && db.expenses.find(x => String(x.id) === a);
+    // assinatura no cartão se repete sem fim: a busca só leva até o mês que vem ou o mês aberto
+    if (fixa && !c.paid && inv.due.slice(0, 7) > (ref > addM(cur, 1) ? ref : addM(cur, 1))) return;
+    t.push({ type: 'despesa', date: inv.due, desc: c.desc || c.cat, cat: c.cat || 'Geral', v: -c.v, who: quem(c.personId),
+      sub: [nameOf(db.cards, inv.cardId), c.part && 'parcela ' + c.part, e && !e.imported && 'compra ' + dm(e.date)].filter(Boolean).join(' · '),
+      edit: () => e ? editExpense(e) : f ? editFixed(f) : (fcard = inv.cardId, fmonth = inv.due.slice(0, 7), go('fatura')) });
+  }));
+  const fixo = (entra, date, desc, v, accountId, f) => t.push({ type: entra ? 'receita' : 'despesa', date, desc, cat: entra ? '' : 'Fixa', v: entra ? v : -v, sub: nameOf(db.accounts, accountId), who: '', edit: () => f ? editFixed(f) : go('fixas') });
+  Object.entries(db.fixedPaid).forEach(([k, p]) => fixo(p.in, p.date, p.name, p.v, p.accountId, db.fixed.find(f => String(f.id) === k.split('|')[0])));
   db.incomes.forEach(i => t.push({ type: 'receita', date: i.date, desc: i.desc || 'Receita', cat: '', v: i.value, sub: nameOf(db.accounts, i.accountId), who: '', edit: () => editIncome(i) }));
   Object.values(db.received).forEach(r => t.push({ type: 'receita', date: r.date, desc: 'Recebido: ' + r.name, cat: 'Por Fora', v: r.v, sub: nameOf(db.accounts, r.accountId), who: '', edit: () => { month = r.date.slice(0, 7); go('fora'); } }));
   db.transfers.forEach(x => t.push({ type: 'transferencia', date: x.date, desc: 'Transferência', cat: '', v: x.value, sub: nameOf(db.accounts, x.from) + ' → ' + nameOf(db.accounts, x.to), who: '', edit: () => editTransfer(x) }));
@@ -1128,24 +1141,26 @@ function allTx() {
 let shown = [];
 function filtered() {
   const k = q.trim().toLowerCase();
-  return allTx().filter(t => (!ftype || t.type === ftype) && (!fcat || t.cat === fcat) && (k ? `${t.desc} ${t.sub} ${t.who} ${t.cat} ${br(t.date)} ${money(Math.abs(t.v))}`.toLowerCase().includes(k) : t.date.slice(0, 7) === month));
+  return allTx(ftype === 'compra').filter(t => (!ftype || t.type === ftype) && (!fcat || t.cat === fcat) && (k ? `${t.desc} ${t.sub} ${t.who} ${t.cat} ${br(t.date)} ${money(Math.abs(t.v))}`.toLowerCase().includes(k) : t.date.slice(0, 7) === month));
 }
+const listaTx = () => box(shown.slice(0, 200).map((t, i) => `<button type="button" class="tx" data-tx="${i}"><span>${dm(t.date)} · ${esc(t.desc)}<br><span class="small">${esc([t.cat, t.sub, t.who].filter(Boolean).join(' · '))}</span></span><b class="${t.v > 0 ? 'pos' : ''}">${brl(t.v)}</b></button>`).join('') || 'Nada encontrado.');
 function txList() {
   shown = filtered().filter(t => !fonde || String(t.sub).split(/ → | · /).includes(fonde));
   const tot = shown.filter(t => t.type !== 'transferencia').reduce((s, t) => s + t.v, 0);
   const ent = shown.filter(t => t.type === 'receita').reduce((s, t) => s + t.v, 0);
-  return `<div class="kpis tres"><div class="box"><span class="small">Entradas</span><b class="pos">${brl(ent)}</b></div><div class="box"><span class="small">Saídas</span><b>${brl(ent - tot)}</b></div><div class="box"><span class="small">Resultado</span><b class="${tot < 0 ? 'neg' : 'pos'}">${brl(tot)}</b></div></div><div class="small">${shown.length} lançamentos</div>` + box(shown.slice(0, 200).map((t, i) => `<button type="button" class="tx" data-tx="${i}"><span>${dm(t.date)} · ${esc(t.desc)}<br><span class="small">${esc([t.cat, t.sub, t.who].filter(Boolean).join(' · '))}</span></span><b class="${t.v > 0 ? 'pos' : ''}">${brl(t.v)}</b></button>`).join('') || 'Nada encontrado.');
+  if (ftype === 'compra') return `<div class="small">Compras inteiras, no dia em que foram feitas. Não são a saída do mês: essa vem nas faturas.</div><div class="kpis tres"><div class="box"><span class="small">Total comprado</span><b>${brl(-tot)}</b></div></div><div class="small">${shown.length} compras</div>` + listaTx();
+  return `<div class="kpis tres"><div class="box"><span class="small">Entradas</span><b class="pos">${brl(ent)}</b></div><div class="box"><span class="small">Saídas</span><b>${brl(ent - tot)}</b></div><div class="box"><span class="small">Resultado</span><b class="${tot < 0 ? 'neg' : 'pos'}">${brl(tot)}</b></div></div><div class="small">${shown.length} lançamentos</div>` + listaTx();
 }
 function vExtrato() {
   const sel = (id, v, list) => `<select id="${id}" aria-label="Filtro">${list.map(([a, b]) => `<option value="${esc(a)}" ${a === v ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select>`;
-  return `<h1>Extrato</h1>${monthNav()}<input type="search" data-m="q" value="${esc(q)}" placeholder="Buscar em todos os meses" aria-label="Buscar"><div class="two">${sel('ft', ftype, [['', 'Tudo'], ['despesa', 'Despesas'], ['receita', 'Receitas'], ['transferencia', 'Transferências']])}${sel('fc', fcat, [['', 'Todas as categorias'], ...db.cats.map(c => [c, c])])}</div>${sel('fw', fonde, [['', 'Todos os cartões e contas'], ...[...new Set([...db.cards, ...db.accounts].map(x => x.name))].map(n => [n, n])])}<div id="list">${txList()}</div>${btn('Exportar para planilha (CSV)', exportCsv, 'add')}`;
+  return `<h1>Extrato</h1>${monthNav()}<input type="search" data-m="q" value="${esc(q)}" placeholder="Buscar em todos os meses" aria-label="Buscar"><div class="two">${sel('ft', ftype, [['', 'Tudo'], ['despesa', 'Despesas'], ['receita', 'Receitas'], ['transferencia', 'Transferências'], ['compra', 'Compras inteiras']])}${sel('fc', fcat, [['', 'Categorias'], ...db.cats.map(c => [c, c])])}</div>${sel('fw', fonde, [['', 'Todos os cartões e contas'], ...[...new Set([...db.cards, ...db.accounts].map(x => x.name))].map(n => [n, n])])}<div id="list">${txList()}</div>${btn('Exportar para planilha (CSV)', exportCsv, 'add')}`;
 }
 function download(name, text, type) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 function exportCsv() {
   const c = s => `"${String(s).replace(/"/g, '""').replace(/^([=+@])/, "'$1")}"`;
-  download(`extrato-${today()}.csv`, '\ufeffData;Tipo;Descrição;Categoria;Onde;Pessoa;Valor\n' + allTx().map(t => [br(t.date), t.type, c(t.desc), c(t.cat), c(t.sub), c(t.who), money(t.v)].join(';')).join('\n'), 'text/csv');
+  download(`extrato-${today()}.csv`, '\ufeffData;Tipo;Descrição;Categoria;Onde;Pessoa;Valor\n' + allTx(false, today().slice(0, 7)).map(t => [br(t.date), t.type, c(t.desc), c(t.cat), c(t.sub), c(t.who), money(t.v)].join(';')).join('\n'), 'text/csv');
 }
 function editTransfer(x) {
   const n = x || { value: 0, date: today(), from: (db.accounts[0] || {}).id, to: (db.accounts[1] || {}).id };
