@@ -536,8 +536,11 @@ function vPainel() {
   const p = painelMes(db, month), ano = month.slice(0, 4);
   const meses = MES.map((n, i) => { const ym = `${ano}-${pad(i + 1)}`; return { ym, l: n.slice(0, 3), ...painelMes(db, ym) }; });
   const cor = v => v < 0 ? 'neg' : 'pos';
+  const cur = today().slice(0, 7), pct = v => v == null ? '—' : v + '%';
+  const taxa = m => m.ym <= cur ? poupanca(m.entrou, m.gasto) : null, feitos = meses.filter(m => m.ym <= cur);
+  const taxaAno = poupanca(feitos.reduce((s, m) => s + m.entrou, 0), feitos.reduce((s, m) => s + m.gasto, 0)), taxaMes = taxa({ ...p, ym: month });
   let h = '<h1>Painel do mês</h1>' + monthNav() + help('Aqui conta só o que é seu. Como na sua planilha, a parcela por fora do mês sai das entradas e das saídas. Se alguém paga adiantado, o resto continua na sua entrada e no saldo, rendendo, e aparece em Dinheiro dos outros. Faturas contam no mês do vencimento.');
-  h += `<div class="hero">${p.sobra < 0 ? 'Faltou para você' : 'Sobrou para você'}<b class="big">${brl(p.sobra)}</b>Entrou ${brl(p.entrou)} · Gastou ${brl(p.gasto)}${p.ajuste ? ' · Ajuste ' + brl(p.ajuste) : ''}</div>`;
+  h += `<div class="hero">${p.sobra < 0 ? 'Faltou para você' : 'Sobrou para você'}<b class="big">${brl(p.sobra)}</b>Entrou ${brl(p.entrou)} · Gastou ${brl(p.gasto)}${p.ajuste ? ' · Ajuste ' + brl(p.ajuste) : ''}${taxaMes == null ? '' : ' · Poupança ' + taxaMes + '%'}</div>`;
   h += box(head('Seu gasto') + row('Tudo o que sai no mês', brl(p.gastoTotal)) + row('Parcelas e compras por fora', '− ' + brl(p.foraMes)) + row('<b>Gasto seu</b>', `<b>${brl(p.gasto)}</b>`));
   h += box(head('Seu dinheiro que entrou') + row('Tudo o que entra no mês', brl(p.entrouTotal)) + row('Parcelas por fora do mês', '− ' + brl(p.foraMes)) + row('<b>Entrada sua</b>', `<b>${brl(p.entrou)}</b>`));
   const r = p.guardado > 0 ? rendimento(p.guardado, dayIn(month, 1), dayIn(addM(month, 1), 1), taxas()).liquido : 0;
@@ -547,7 +550,7 @@ function vPainel() {
   const cats = Object.entries(p.cats).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]);
   if (cats.length) h += box(head('Onde foi o seu dinheiro') + donut(cats));
   h += box(head('Entrou x Gastou em ' + ano) + chart(meses.map(m => ({ l: m.l, in: Math.max(0, m.entrou), out: Math.max(0, m.gasto) }))));
-  h += box(head('Mês a mês') + `<div class="scroll"><table><tr><th>Mês</th><th>Entrou</th><th>Gasto</th><th>Sobra</th></tr>${meses.map(m => `<tr><td>${btn(m.l, () => { month = m.ym; render(); scrollTo(0, 0); }, 'link').replace('<button ', '<button style="min-height:0;margin:0;padding:0;width:auto" ')}</td><td>${money(m.entrou)}</td><td>${money(m.gasto)}</td><td class="${cor(m.sobra)}"><b>${money(m.sobra)}</b></td></tr>`).join('')}<tr><td><b>Ano</b></td>${['entrou', 'gasto', 'sobra'].map(k => `<td><b>${money(meses.reduce((s, m) => s + m[k], 0))}</b></td>`).join('')}</tr></table></div>`);
+  h += box(head('Mês a mês') + `<div class="scroll"><table class="mm"><tr><th>Mês</th><th>Entrou</th><th>Gasto</th><th>Sobra</th><th>Poup.</th></tr>${meses.map(m => `<tr><td>${btn(m.l, () => { month = m.ym; render(); scrollTo(0, 0); }, 'link').replace('<button ', '<button style="min-height:0;margin:0;padding:0;width:auto" ')}</td><td>${money(m.entrou)}</td><td>${money(m.gasto)}</td><td class="${cor(m.sobra)}"><b>${money(m.sobra)}</b></td><td>${pct(taxa(m))}</td></tr>`).join('')}<tr><td><b>Ano</b></td>${['entrou', 'gasto', 'sobra'].map(k => `<td><b>${money(meses.reduce((s, m) => s + m[k], 0))}</b></td>`).join('')}<td><b>${pct(taxaAno)}</b></td></tr></table></div><div class="small">Poupança = quanto da sua entrada não foi gasto. O total do ano vai até o mês atual.</div>`);
   return h;
 }
 
@@ -896,6 +899,10 @@ function editFixed(f) {
 function vFixas() {
   const cur = today().slice(0, 7);
   let h = '<h1>Contas fixas</h1>';
+  const c = custoAnual(db);
+  if (c.fixas.length || c.cartoes.length) h += box('<h2>Quanto custa por ano</h2>' + c.fixas.map(x => row(esc(x.nome), brl(x.ano))).join('') + (c.fixas.length ? row('<b>Contas fixas por ano</b>', `<b>${brl(c.totalFixas)}</b>`) : '')
+    + c.cartoes.map(x => row(`Mensalidade ${esc(x.nome)}<br><span class="small">${[x.desde ? 'a partir de ' + mesNome(x.desde) : '', x.isenta ? 'isenta com fatura de ' + brl(x.isenta) : ''].filter(Boolean).join(' · ')}</span>`, brl(x.ano))).join('')
+    + '<div class="small">Valor de hoje × 12. Vale revisar o que você não usa e pedir desconto no que for caro.</div>');
   h += db.fixed.filter(f => !f.end).map(f => {
     const ym = f.start > cur ? f.start : cur, k = f.id + '|' + ym, paid = db.fixedPaid[k];
     const how = f.mode === 'receita' ? 'Entra em ' + esc(nameOf(db.accounts, f.accountId)) : f.mode === 'conta' ? 'Desconta de ' + esc(nameOf(db.accounts, f.accountId)) : f.mode === 'cartao' ? 'No cartão ' + esc(nameOf(db.cards, f.cardId)) : 'Só lembrete';
@@ -916,6 +923,11 @@ function vResumo() {
     + row('Saldo antes do mês', tot(s.ini)) + row('Entradas na conta', sinal(s.entradas)) + row('Recebido por fora', sinal(s.recebido)) + row('Saídas da conta', sinal(-s.saidas))
     + (s.ajuste ? row('Ajuste do saldo salvo<br><span class="small">o que não foi lançado</span>', sinal(s.ajuste)) : '')
     + row('Saldo no fim do mês', tot(s.fim)) + botaoSaldo() + row(`<b>${s.sobra < 0 ? 'Faltou' : 'Sobrou'}</b>`, `<b class="${s.sobra < 0 ? 'neg' : 'pos'}">${brl(s.sobra)}</b>`));
+  if (month >= cur) {
+    const e = estimativa(db, month);
+    if (e.total) h += box('<h2>Com os gastos do dia a dia</h2>' + row('Gasto seu num mês típico<br><span class="small">mediana dos últimos 3 meses fechados</span>', brl(e.tipico)) + row('Ainda não lançado neste mês', brl(e.mes)) + (month > cur ? row('Somado desde hoje', brl(e.total)) : '')
+      + row('<b>Saldo no fim do mês, com a estimativa</b>', `<b>${tot(s.fim - e.total)}</b>`) + '<div class="small">É uma estimativa. Quanto mais você lançar, menor ela fica.</div>');
+  }
   if (s.falta || s.vencidas) h += box((s.falta ? row('Ainda falta te pagarem', brl(s.falta)) + row('Sobra se te pagarem', `<b>${brl(s.sobra + s.falta)}</b>`) : '')
     + (s.vencidas ? row('<b class="neg">Vencido e não pago</b>', `<b class="neg">${brl(s.vencidas)}</b>`) : ''));
   h += box('<h2>Gastos e receitas do mês</h2>' + row('Receitas lançadas', brl(s.entrou)) + row('Gastos (faturas no vencimento)', brl(s.saiu)));
@@ -1090,8 +1102,8 @@ function vInicio() {
   h += btn('Painel do mês: o que é seu, mês a mês', () => { month = ym; go('painel'); }, 'pri wide');
   h += bloco('como', box(head('Como está o mês') + (s.entrou ? `<p class="lead">De cada R$ 100 que entram, <b>R$ ${pct}</b> são gastos seus.</p>${bar(Math.max(0, s.saiu - s.marcado), s.entrou, pct <= 70 ? 'Folga boa' : pct <= 100 ? 'Atenção: pouca folga' : 'Gastando mais do que entra')}` : '<p class="lead">Nenhuma entrada lançada neste mês.</p>') + (db.meta ? `<div class="small">${s.sobra >= db.meta ? '✓ Meta de sobra atingida' : 'Faltam ' + brl(db.meta - s.sobra) + ' para a meta de sobra'}</div>` : '')));
   h += bloco('proximos', box(head('Próximos 15 dias', link('Calendário', () => go('calendario'))) + (up.map(e => `<div class="row"><span class="date"><b>${e.date.slice(8)}</b>${MES[+e.date.slice(5, 7) - 1].slice(0, 3)}</span><span>${esc(e.desc)}</span><span>${brl(-e.v)}</span></div>`).join('') || '<div class="small">Nada a pagar.</div>') + (best ? `<div class="best"><span>Para comprar hoje use o <b>${esc(best.c.name)}</b>: só paga em ${br(best.due)}.</span></div>` : '') + btn('Me avisar um dia antes (calendário)', exportIcs, 'add')));
-  const months = Array.from({ length: 6 }, (_, i) => { const m = addM(ym, i), x = monthSummary(db, m); return { l: MES[+m.slice(5) - 1].slice(0, 3), in: x.entrou, out: x.saiu, v: balance(db, dayIn(m, 31), null, ev) }; });
-  h += bloco('previsto', box(head('Saldo previsto', link('Ano', () => go('ano'))) + (aberto ? lineChart(months) + '<div class="small">Considera só o que já está lançado.</div>' : '<div class="small">O saldo está fechado.</div>' + botaoSaldo())));
+  const months = Array.from({ length: 6 }, (_, i) => { const m = addM(ym, i), x = monthSummary(db, m); return { l: MES[+m.slice(5) - 1].slice(0, 3), in: x.entrou, out: x.saiu, v: balance(db, dayIn(m, 31), null, ev) - estimativa(db, m).total }; });
+  h += bloco('previsto', box(head('Saldo previsto', link('Ano', () => go('ano'))) + (aberto ? lineChart(months) + '<div class="small">Conta o que está lançado e uma estimativa dos gastos do dia a dia. O saldo do topo conta só o lançado.</div>' : '<div class="small">O saldo está fechado.</div>' + botaoSaldo())));
   h += bloco('fluxo', box(head('Entra x Sai') + chart(months)));
   const cat = Object.entries(byCategory(db, ym)).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]);
   h += bloco('categorias', box(head('Para onde vai o dinheiro', link('Extrato', () => go('extrato'))) + donut(cat)));
@@ -1176,11 +1188,23 @@ function editDebt(d) {
     o => { if (!need(o.name && o.total > 0, 'Preencha nome e valor.')) return false; if (d) Object.assign(d, o); else db.debts.push({ id: uid(), ...o }); },
     d && (() => { if (!sure('Remover?')) return false; db.debts = db.debts.filter(y => y !== d); }));
 }
+function boxReserva() {
+  const v = db.reserva || {}, r = { meses: Math.min(36, Math.max(1, parseInt(v.meses, 10) || 6)), guardado: Number(v.guardado) || 0, saldo: !!v.saldo }, tipico = gastoTipico(db), meta = tipico * r.meses;
+  const guardado = r.saldo ? Math.max(0, balance(db, today())) : r.guardado, fechado = r.saldo && !aberto;
+  const editar = btn('Ajustar reserva', () => form('Reserva de emergência', [{ k: 'meses', label: 'Quantos meses de gasto quer guardar', type: 'number', value: r.meses }, { k: 'guardado', label: 'Quanto já tem guardado para isso', type: 'money', value: r.guardado }, { k: 'saldo', label: 'Contar meu saldo total como reserva', type: 'checkbox', value: r.saldo }],
+    o => { if (!need(Number.isInteger(o.meses) && o.meses >= 1 && o.meses <= 36, 'De 1 a 36 meses.')) return false; db.reserva = { meses: o.meses, guardado: Math.max(0, o.guardado), saldo: !!o.saldo }; }), 'add');
+  if (!tipico) return box('<h2>Reserva de emergência</h2><div class="small">Lance os gastos de pelo menos um mês para calcular.</div>' + editar);
+  return box('<h2>Reserva de emergência</h2>' + row(`Meta: ${r.meses} meses de gasto<br><span class="small">${brl(tipico)} por mês típico</span>`, `<b>${brl(meta)}</b>`)
+    + (fechado ? '<div class="small">O saldo está fechado.</div>' + botaoSaldo()
+      : bar(guardado, meta, brl(guardado) + ' guardados', true) + row('Cobre', (guardado / tipico).toFixed(1).replace('.', ',') + ' meses') + row(guardado >= meta ? '✓ Meta atingida' : 'Falta guardar', brl(Math.max(0, meta - guardado)))
+      + (r.saldo ? '<div class="small">O saldo pode incluir dinheiro de outras pessoas.</div>' : '')) + editar);
+}
 function vPlanejar() {
   const cur = today().slice(0, 7), used = byCategory(db, month);
   let h = '<h1>Planejar</h1>' + monthNav() + help('Dê um limite para cada categoria: a barra fica amarela em 80% e vermelha quando passa. Em objetivos você acompanha o que está juntando, e em dívidas quanto pagar por mês.') + '<div class="grid">';
   h += box('<h2>Limite por categoria</h2>' + db.cats.filter(c => c !== 'Por Fora').map(c => `${row(esc(c), brl(used[c] || 0))}${db.limits[c] ? bar(used[c] || 0, db.limits[c], 'Limite ' + brl(db.limits[c])) : ''}${btn(db.limits[c] ? 'Mudar limite' : 'Definir limite', () => form('Limite de ' + c, [{ k: 'v', label: 'Limite por mês (0 remove)', type: 'money', value: db.limits[c] }], o => { if (o.v) db.limits[c] = o.v; else delete db.limits[c]; }), 'link')}`).join(''));
   h += box('<h2>Objetivos</h2>' + db.goals.map(g => { const left = Math.max(0, g.target - g.saved), months = g.date ? Math.max(1, (+g.date.slice(0, 4) - +cur.slice(0, 4)) * 12 + +g.date.slice(5, 7) - +cur.slice(5)) : 0; return btn(`<b>${esc(g.name)}</b>${bar(g.saved, g.target, brl(g.saved) + ' de ' + brl(g.target) + (months && left ? ' · guarde ' + brl(Math.ceil(left / months)) + '/mês' : ''), true)}`, () => editGoal(g), 'add'); }).join('') + btn('+ Novo objetivo', () => editGoal(), 'add'));
+  h += boxReserva();
   h += box('<h2>Dívidas</h2>' + db.debts.map(d => btn(`<b>${esc(d.name)}</b>${bar(d.paid, d.total, 'Faltam ' + brl(d.total - d.paid) + ' · ' + brl(Math.ceil((d.total - d.paid) / Math.max(1, d.months))) + '/mês', true)}`, () => editDebt(d), 'add')).join('') + btn('+ Nova dívida', () => editDebt(), 'add'));
   const total = db.budget.reduce((s, x) => s + (x.v || 0), 0);
   h += box(listEditor('Orçamento planejado', db.budget, nv, '+ Item') + row('<b>Total por mês</b>', `<b>${brl(total)}</b>`) + btn('Meta de sobra: ' + brl(db.meta), () => form('Meta de sobra por mês', [{ k: 'meta', label: 'Valor', type: 'money', value: db.meta }], o => { db.meta = o.meta; }), 'add'));
@@ -1199,7 +1223,7 @@ const GUIA = [
   ['Aviso de vencimento', 'No Início, toque em Me avisar um dia antes e abra o arquivo com o calendário do celular. Repita quando as faturas mudarem.'],
   ['Parcelado', 'Informe o valor total e o número de parcelas. Cada parcela cai na fatura do seu mês.'],
   ['Por Fora', 'É compra sua no cartão que outra pessoa paga. Escolha a pessoa e, quando ela pagar, toque em Recebi um pagamento e digite quanto foi, mesmo que seja só uma parte. Não lance também como Receita.'],
-  ['Saldo previsto', 'É o último saldo que você salvou, mais o que vai entrar, menos o que vai sair. Só é certo se as entradas e contas futuras estiverem lançadas.'],
+  ['Saldo previsto', 'É o último saldo que você salvou, mais o que vai entrar, menos o que vai sair. O gráfico do Início e o "com a estimativa" do Resumo descontam também os gastos do dia a dia ainda não lançados. Só é certo se as entradas futuras estiverem lançadas.'],
   ['Limite e reserva', 'Gaste menos do que entra, pague a fatura inteira e junte uma reserva para imprevistos antes de outros objetivos.'],
   ['Calculadora', 'Em qualquer campo de valor, toque em +, −, × ou ÷ e digite o próximo número. O resultado aparece embaixo.'],
   ['Limite dos cartões', 'Em Cartões, coloque o limite de cada um. Em Conferir limite, digite o que o banco mostra em uso e o app diz quanto falta lançar.'],

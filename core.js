@@ -14,7 +14,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 function blank() {
   return { v: 1, accounts: [{ id: 'din', name: 'Dinheiro' }], cards: [], cats: ['Geral', 'Lazer', 'Moto / Carro', 'Por Fora'],
     expenses: [], incomes: [], fixed: [], people: [], paid: [], fixedPaid: {}, received: {}, moved: {}, notParcel: {}, snaps: {},
-    meta: 0, budget: [], notes: [], limits: {}, rend: {}, goals: [], debts: [], transfers: [], prefs: {}, dollar: { usd: 0, rate: 0, invested: 0 } };
+    meta: 0, budget: [], notes: [], limits: {}, rend: {}, goals: [], debts: [], transfers: [], reserva: { meses: 6, guardado: 0, saldo: false }, prefs: {}, dollar: { usd: 0, rate: 0, invested: 0 } };
 }
 
 /* Vencimento da fatura em que uma compra feita na data d entra */
@@ -518,6 +518,47 @@ function painelMes(db, ym) {
   // a sobra é a mesma do Início (mudança do saldo); o que não vem de entradas e gastos fica em "ajuste"
   return { entrou, gasto, sobra: s.sobra, ajuste: s.sobra - (entrou - gasto), entrouTotal, gastoTotal: s.saiu, foraMes, recebido, guardado, cats, saldo: s.fim, variacao: s.sobra };
 }
+/* Só o "gasto" do painelMes, sem refazer saldo e faturas a cada mês (a estimativa olha até 36 meses) */
+function gastoPorMes(db) {
+  const itens = [...invoices(db).flatMap(i => i.items.map(c => ({ ...c, date: i.due }))),
+    ...db.expenses.filter(e => e.method !== 'Crédito').map(e => ({ key: e.id, v: e.value, cat: e.cat, personId: e.personId, date: e.date }))];
+  const dela = c => !!(c.personId || c.cat === 'Por Fora');
+  const chaves = new Set(itens.filter(dela).map(c => c.key)), meus = {};
+  itens.filter(c => !(dela(c) || chaves.has(c.ref))).forEach(c => { const m = c.date.slice(0, 7); meus[m] = (meus[m] || 0) + c.v; });
+  return ym => (meus[ym] || 0)
+    + Object.entries(db.fixedPaid).reduce((s, [k, p]) => s + (k.endsWith('|' + ym) && !p.in ? p.v : 0), 0)
+    + db.fixed.filter(f => f.mode === 'conta' && f.start <= ym && (!f.end || ym < f.end) && !db.fixedPaid[f.id + '|' + ym]).reduce((s, f) => s + (fixedValue(f, ym) || 0), 0);
+}
+/* Gasto seu num mês típico: a mediana dos 3 meses fechados antes do atual (um mês fora do comum não pesa) */
+function gastoTipico(db, now = today(), gasto = gastoPorMes(db)) {
+  const cur = now.slice(0, 7);
+  const l = [1, 2, 3].map(i => gasto(addM(cur, -i))).filter(v => v > 0).sort((a, b) => a - b), n = l.length;
+  return n ? Math.round((l[(n - 1) >> 1] + l[n >> 1]) / 2) : 0;
+}
+/* O que ainda deve aparecer de gasto até o fim do mês "ate": o gasto típico menos o que já está lançado.
+   No mês atual vale só a parte dos dias que faltam. "mes" é o do próprio mês; "total" soma desde o mês atual. */
+function estimativa(db, ate, now = today()) {
+  const cur = now.slice(0, 7), gasto = gastoPorMes(db), tipico = gastoTipico(db, now, gasto), dias = +dayIn(cur, 31).slice(8);
+  let mes = 0, total = 0;
+  for (let m = cur, i = 0; m <= ate && i < 36; m = addM(m, 1), i++) {
+    const falta = Math.max(0, tipico - gasto(m));
+    mes = Math.round(m === cur ? falta * (dias - +now.slice(8)) / dias : falta);
+    total += mes;
+  }
+  return { tipico, mes, total };
+}
+/* Taxa de poupança: quanto da sua entrada não foi gasto. Sem entrada, não há taxa. */
+const poupanca = (entrou, gasto) => entrou > 0 ? Math.round((entrou - gasto) / entrou * 100) : null;
+/* Quanto as contas fixas e as mensalidades de cartão custam em um ano */
+function custoAnual(db, now = today()) {
+  const cur = now.slice(0, 7);
+  const fixas = db.fixed.filter(f => f.mode !== 'receita' && (!f.end || f.end > cur))
+    .map(f => ({ nome: f.name, ano: (fixedValue(f, f.start > cur ? f.start : cur) || 0) * 12 })).filter(x => x.ano > 0).sort((a, b) => b.ano - a.ano);
+  const cartoes = db.cards.filter(c => !c.off && !c.feeOff && c.fee > 0)
+    .map(c => ({ nome: c.name, ano: c.fee * 12, desde: feeDesde(c) > cur ? feeDesde(c) : '', isenta: c.feeFree || 0 }));
+  const soma = l => l.reduce((s, x) => s + x.ano, 0);
+  return { fixas, cartoes, totalFixas: soma(fixas), totalCartoes: soma(cartoes) };
+}
 /* Sobra real: saldo no fim do mês menos o saldo no fim do mês anterior */
 function realMonth(db, ym, fora = [], now = today()) {
   const ev = events(db, now), antes = dayIn(addM(ym, -1), 31), ate = dayIn(ym, 31);
@@ -560,7 +601,7 @@ function merge3(base, mine, theirs) {
     ajustarPicpay(x, today());
     return x;
   });
-  const b = base || blank(), same = (x, y) => JSON.stringify(x) === JSON.stringify(y), pick = (o, m, t) => same(m, o) ? t : m;
+  const b = { ...blank(), ...base }, same = (x, y) => JSON.stringify(x) === JSON.stringify(y), pick = (o, m, t) => same(m, o) ? t : m;
   const out = { ...blank() };
   Object.keys(out).forEach(k => { const v = pick(b[k], mine[k], theirs[k]); if (v !== undefined) out[k] = v; });
   ['accounts', 'cards', 'people', 'fixed', 'expenses', 'incomes', 'paid', 'goals', 'debts', 'transfers'].forEach(k => {
@@ -586,4 +627,4 @@ function merge3(base, mine, theirs) {
   out.prefs = mine.prefs;
   return out;
 }
-if (typeof module !== 'undefined') module.exports = { ajustarPicpay, melhorDia, fixarParcelas, mesesSaltados, ganhoParcelas, mesSalto, faturaDe, painelMes, receitaFora, cbElegivel, cbValeDia, feriados, ehUtil, proxUtil, simular, aVista, estrategia, taxaDia, diasUteis, rendimento, compararCartoes, REND, findInstallments, joinInstallments, foraDesde, netRefunds, pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
+if (typeof module !== 'undefined') module.exports = { gastoPorMes, gastoTipico, estimativa, poupanca, custoAnual, painelMes, ajustarPicpay, melhorDia, fixarParcelas, mesesSaltados, ganhoParcelas, mesSalto, faturaDe, receitaFora, cbElegivel, cbValeDia, feriados, ehUtil, proxUtil, simular, aVista, estrategia, taxaDia, diasUteis, rendimento, compararCartoes, REND, findInstallments, joinInstallments, foraDesde, netRefunds, pushInvoice, pullInvoice, cardCharges, limitUsed, merge3, byCategory, merge, blank, invoiceDue, bestCards, split, invoices, applyDue, events, balance, monthSummary, fixedValue, payInvoice, addM, dayIn };
