@@ -552,7 +552,7 @@ const poupanca = (entrou, gasto) => entrou > 0 ? Math.round((entrou - gasto) / e
 /* Quanto as contas fixas e as mensalidades de cartão custam em um ano */
 function custoAnual(db, now = today()) {
   const cur = now.slice(0, 7);
-  const fixas = db.fixed.filter(f => f.mode !== 'receita' && (!f.end || f.end > cur))
+  const fixas = db.fixed.filter(f => f.mode !== 'receita' && !f.next && (!f.end || f.end > cur))
     .map(f => ({ nome: f.name, ano: (fixedValue(f, f.start > cur ? f.start : cur) || 0) * 12 })).filter(x => x.ano > 0).sort((a, b) => b.ano - a.ano);
   const cartoes = db.cards.filter(c => !c.off && !c.feeOff && c.fee > 0)
     .map(c => ({ nome: c.name, ano: c.fee * 12, desde: feeDesde(c) > cur ? feeDesde(c) : '', isenta: c.feeFree || 0 }));

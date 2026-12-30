@@ -347,7 +347,8 @@ function editExpense(e) {
     ...(e.method === 'Crédito' ? [{ k: 'cardId', label: 'Cartão', type: 'select', value: e.cardId, options: opts(db.cards) }, { k: 'n', label: 'Parcelas', type: 'number', value: e.n }]
       : [{ k: 'accountId', label: 'Conta', type: 'select', value: e.accountId, options: opts(db.accounts) }])
   ], o => {
-    if (!need(o.value > 0, 'Digite o valor.') || !need(o.date, 'Escolha o dia.')) return false;
+    // descontos vindos da planilha têm valor negativo e continuam negativos
+    if (!need(e.value < 0 ? o.value < 0 : o.value > 0, e.value < 0 ? 'Este é um desconto: digite o valor com o sinal de menos.' : 'Digite o valor.') || !need(o.date, 'Escolha o dia.')) return false;
     if (o.cat === 'Por Fora' && !need(o.personId, 'Escolha quem vai te pagar.')) return false;
     if (locked && (o.value !== e.value || o.date !== e.date || (e.method === 'Crédito' && (o.n !== e.n || o.cardId !== e.cardId)))) {
       alert('Já existe parcela paga. Só dá para mudar descrição, categoria e pessoa.'); return false;
@@ -366,7 +367,7 @@ function editExpense(e) {
   }, () => {
     if (!sure(locked ? 'Há parcelas já pagas. Remover apaga só as parcelas em aberto e mantém o que foi pago. Continuar?' : 'Remover este lançamento?')) return false;
     db.expenses = db.expenses.filter(x => x !== e && !(x.refund && (x.ref || '').startsWith(e.id + ':') && !isPaid(x.id)));
-  }, ['Repetir hoje', () => {
+  }, e.value > 0 && ['Repetir hoje', () => {
     exp = { ...newExp(), value: money(e.value), desc: e.desc, cat: e.cat, method: e.method, cardId: e.cardId || '', accountId: e.accountId || '', n: e.n || 1, personId: e.personId || '' }; go('lancar'); toast('Confira e toque em Lançar despesa');
   }]);
 }
@@ -869,6 +870,7 @@ function vSaldo() {
 /* ---------- Contas fixas ---------- */
 const MODES = { conta: 'Descontar da conta', receita: 'Entrada todo mês (salário)', cartao: 'Lançar no cartão', lembrete: 'Só lembrete' };
 function editFixed(f) {
+  if (f && f.next && by(db.fixed, f.next)) return editFixed(by(db.fixed, f.next));
   const cur = today().slice(0, 7);
   const n = f || { name: '', day: 10, mode: 'conta', accountId: (db.accounts[0] || {}).id, cardId: '', auto: true, start: cur, values: [] };
   const from = n.start > cur ? n.start : cur;
@@ -885,9 +887,29 @@ function editFixed(f) {
     if (!need(o.mode !== 'cartao' || o.cardId, 'Escolha o cartão.')) return false;
     const { value, from: m, ...rest } = o;
     if (f) {
-      Object.assign(f, rest);
-      f.values = [...f.values.filter(x => x.from < m), { from: m, v: value }];
-      if (m < f.start) f.start = m;
+      const values = [...f.values.filter(x => x.from < m), { from: m, v: value }];
+      const troca = o.mode !== f.mode && (o.mode === 'cartao' || f.mode === 'cartao');
+      if (!need(!troca || !f.end, 'Esta conta foi encerrada. Para mudar entre conta e cartão, crie uma nova.')) return false;
+      let de = f.start;
+      if (troca) {
+        // a nova forma só vale depois do último mês já pago, na conta ou na fatura
+        const pagos = [...Object.keys(db.fixedPaid).filter(k => k.startsWith(f.id + '|')).map(k => k.split('|')[1]),
+          ...db.paid.flatMap(p => p.items).filter(i => i.key.startsWith(`fix:${f.id}:`)).map(i => i.key.split(':')[2])].sort();
+        const ultimo = pagos.pop();
+        de = ultimo && ultimo >= cur ? addM(ultimo, 1) : cur;
+        if (f.mode === 'cartao') while (dayIn(de, f.day) <= today()) de = addM(de, 1);
+      }
+      if (de > f.start) {
+        const nova = { ...f, ...rest, id: f.id + '~', start: de, values }; // id fixo: dois aparelhos não criam duas
+        db.fixed.push(nova); f.end = de; f.next = nova.id;
+        toast('A mudança vale a partir de ' + mesNome(de));
+      } else {
+        Object.assign(f, rest);
+        f.values = values;
+        // não recua para os meses que ainda são da conta que esta substituiu
+        const ant = db.fixed.find(x => x.next === f.id), ini = ant && ant.end > m ? ant.end : m;
+        if (ini < f.start) f.start = ini;
+      }
     } else db.fixed.push({ id: uid(), ...rest, start: m, values: [{ from: m, v: value }] });
     applyDue(db);
   }, f && (() => {
@@ -903,10 +925,10 @@ function vFixas() {
   if (c.fixas.length || c.cartoes.length) h += box('<h2>Quanto custa por ano</h2>' + c.fixas.map(x => row(esc(x.nome), brl(x.ano))).join('') + (c.fixas.length ? row('<b>Contas fixas por ano</b>', `<b>${brl(c.totalFixas)}</b>`) : '')
     + c.cartoes.map(x => row(`Mensalidade ${esc(x.nome)}<br><span class="small">${[x.desde ? 'a partir de ' + mesNome(x.desde) : '', x.isenta ? 'isenta com fatura de ' + brl(x.isenta) : ''].filter(Boolean).join(' · ')}</span>`, brl(x.ano))).join('')
     + '<div class="small">Valor de hoje × 12. Vale revisar o que você não usa e pedir desconto no que for caro.</div>');
-  h += db.fixed.filter(f => !f.end).map(f => {
+  h += db.fixed.filter(f => !f.end || (f.next && f.end > cur)).map(f => {
     const ym = f.start > cur ? f.start : cur, k = f.id + '|' + ym, paid = db.fixedPaid[k];
     const how = f.mode === 'receita' ? 'Entra em ' + esc(nameOf(db.accounts, f.accountId)) : f.mode === 'conta' ? 'Desconta de ' + esc(nameOf(db.accounts, f.accountId)) : f.mode === 'cartao' ? 'No cartão ' + esc(nameOf(db.cards, f.cardId)) : 'Só lembrete';
-    return box(`<div class="row"><span><b>Dia ${f.day} · ${esc(f.name)}</b><br><span class="small">${how}${paid ? ' · ' + (f.mode === 'receita' ? 'recebido ' : 'paga ') + mesNome(ym) : ''}</span></span><b>${brl(fixedValue(f, ym) || 0)}</b></div><div class="acts">${btn('Editar', () => editFixed(f))}${(f.mode === 'conta' || f.mode === 'receita') && !paid ? btn(f.mode === 'receita' ? 'Marcar recebido' : 'Marcar paga', () => { db.fixedPaid[k] = { v: fixedValue(f, ym), date: today(), accountId: f.accountId, name: f.name, in: f.mode === 'receita', ts: Date.now() }; commit(); }) : ''}${paid ? btn('Desfazer', () => { delete db.fixedPaid[k]; f.auto = false; commit(); alert('Desliguei o lançamento automático desta conta.'); }) : ''}</div>`);
+    return box(`<div class="row"><span><b>Dia ${f.day} · ${esc(f.name)}</b><br><span class="small">${how}${f.end ? ' · só até ' + mesNome(addM(f.end, -1)) : ''}${paid ? ' · ' + (f.mode === 'receita' ? 'recebido ' : 'paga ') + mesNome(ym) : ''}</span></span><b>${brl(fixedValue(f, ym) || 0)}</b></div><div class="acts">${btn('Editar', () => editFixed(f))}${(f.mode === 'conta' || f.mode === 'receita') && !paid ? btn(f.mode === 'receita' ? 'Marcar recebido' : 'Marcar paga', () => { db.fixedPaid[k] = { v: fixedValue(f, ym), date: today(), accountId: f.accountId, name: f.name, in: f.mode === 'receita', ts: Date.now() }; commit(); }) : ''}${paid ? btn('Desfazer', () => { delete db.fixedPaid[k]; f.auto = false; commit(); alert('Desliguei o lançamento automático desta conta.'); }) : ''}</div>`);
   }).join('');
   return h + btn('+ Nova conta fixa', () => editFixed(), 'add');
 }
