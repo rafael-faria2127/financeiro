@@ -394,6 +394,10 @@ function editCard(c) {
     { k: 'cb', label: 'Cashback em % (ex.: 1,2 · vazio = não tem)', value: n.cb ? String(n.cb).replace('.', ',') : '' },
     { k: 'cbBuyFrom', label: 'Cashback vale para compras feitas a partir de', type: 'date', value: n.cbBuyFrom || CB_DESDE },
     { k: 'cbUntil', label: 'até (ex.: 1 ano depois)', type: 'date', value: n.cbUntil || '' },
+    { k: 'fee', label: 'Mensalidade em R$ (vazio = não tem)', type: 'money', value: n.fee || 0 },
+    { k: 'feeFree', label: 'Isenta a partir de fatura do mês de R$', type: 'money', value: n.feeFree || 0 },
+    { k: 'feeOff', label: 'Já sou isento (salário, investimento ou promoção)', type: 'checkbox', value: !!n.feeOff },
+    { k: 'cbTiers', label: 'Cashback extra por fatura, além do % acima (1500:0,5 = a partir de R$ 1.500 volta 0,5%; separe faixas com ;)', value: n.cbTiers || '' },
     { k: 'openDue', label: 'Só para cartão novo: fatura aberta vence em', type: 'date', value: n.openDue },
     { k: 'openClose', label: 'e fecha em (melhor data)', type: 'date', value: n.openClose }
   ], o => {
@@ -401,6 +405,9 @@ function editCard(c) {
     o.ic = o.ic.slice(0, 2).toUpperCase();
     o.cb = Number(o.cb.replace('%', '').replace(',', '.')) || 0;
     if (!need(o.cb >= 0 && o.cb <= 20, 'Cashback de 0 a 20%.')) return false;
+    o.cbTiers = o.cbTiers.trim();
+    if (!need(o.fee >= 0 && o.feeFree >= 0, 'Mensalidade e fatura de isenção não podem ser negativas.')) return false;
+    if (!need(!o.cbTiers || faixasCb(o.cbTiers).length === o.cbTiers.split(';').filter(x => x.trim()).length, 'Cashback por fatura: use valor:percentual, ex.: 1500:0,5; 3000:1')) return false;
     if (c) Object.assign(c, o); else db.cards.push({ id: uid(), openFrom: '', ...o });
     applyDue(db);
   }, c && (() => {
@@ -560,10 +567,12 @@ function estHtml() {
   const porMes = cents(cmp.mes) || gastoMedio(), e = estrategia(db, porMes, cmp.date || today(), taxas(), cmp.pri);
   if (!e) return '<div class="small">Cadastre um cartão para ver a estratégia.</div>';
   const nomes = a => a.cards.map(c => esc(c.name)).join(' + '), lin = (t, a) => row(`${t}<br><span class="small">${nomes(a)} · em média ${a.prazo} dias para pagar</span>`, `<b class="pos">${brl(a.ganho)}</b>`);
-  const um = e.um[0], melhorSet = e.dois && (cmp.pri === 'prazo' ? e.todos.prazo - e.dois.prazo <= 1 : e.todos.ganho - e.dois.ganho <= Math.max(500, e.todos.ganho * .05)) ? e.dois : e.todos;
+  const um = e.um[0], escolhido = e.dois && (cmp.pri === 'prazo' ? e.todos.prazo - e.dois.prazo <= 1 : e.todos.ganho - e.dois.ganho <= Math.max(500, e.todos.ganho * .05)) ? e.dois : e.todos;
+  const melhorSet = cmp.pri !== 'prazo' && um.ganho >= escolhido.ganho ? um : escolhido;
   let h = box(`<div class="small">Ganho em 12 meses a partir de ${mesAno(e.ini)}, gastando ${brl(porMes)} por mês, à vista no cartão.</div>`
     + lin('Só um cartão', um) + (e.dois ? lin('Melhor dupla', e.dois) : '') + (e.todos.cards.length > 2 ? lin('Todos, escolhendo pelo dia', e.todos) : ''));
   if (e.um.length > 1) h += box('<b>Cada cartão sozinho</b>' + e.um.map(a => row(nomes(a) + `<br><span class="small">${a.prazo} dias em média</span>`, brl(a.ganho))).join(''));
+  if (db.cards.some(c => !c.off && (c.fee || c.cbTiers))) h += box(`<div class="small">Estes valores já descontam a mensalidade e somam o cashback por valor da fatura, considerando quanto cada cartão recebe na simulação. Não conta parcelas nem contas fixas, não junta gastos num cartão só para zerar a mensalidade, e a conta de uma compra única acima não usa esses dois campos.${e.um.filter(a => a.fee).map(a => ` Só ${esc(a.cards[0].name)}: mensalidade de ${brl(a.fee)} por ano.`).join('')}</div>`);
   if (cmp.pri === 'prazo') {
     const g = estrategia(db, porMes, cmp.date || today(), taxas(), 'ganho').todos, perde = g.ganho - e.todos.ganho;
     if (perde > 0) h += box(`<b>Preço do prazo</b><div class="small">Buscando mais prazo, você deixa de ganhar ${brl(perde)} por ano. Pelo maior ganho seriam ${brl(g.ganho)} com ${g.prazo} dias em média para pagar.</div>`);

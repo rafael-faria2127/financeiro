@@ -210,6 +210,23 @@ function aVista(valor, pct, melhor, data, o = REND) {
   const sobraVista = desc + Math.round(desc * fator);
   return { desc, sobraVista, sobraParc: melhor.total, dif: Math.abs(sobraVista - melhor.total), vista: sobraVista > melhor.total, minimo: melhor.total / (valor * (1 + fator)) * 100 };
 }
+/* "1500:0,5; 3000:1" = a partir de R$ 1.500 na fatura volta 0,5%; a partir de R$ 3.000, 1% */
+function faixasCb(txt) {
+  return String(txt || '').split(';').map(x => {
+    const p = x.split(':').map(v => v.replace(/[R$%\s]/g, ''));
+    if (p.length !== 2 || !p[0] || !p[1]) return null;
+    /* no valor, ponto antes de três dígitos é milhar; no percentual, ponto e vírgula são decimais */
+    const de = Number(p[0].replace(/\.(?=\d{3}(\D|$))/g, '').replace(',', '.')), pct = Number(p[1].replace(',', '.'));
+    return de >= 0 && pct > 0 && pct <= 20 ? { de: Math.round(de * 100), pct } : null;
+  }).filter(Boolean).sort((a, b) => a.de - b.de);
+}
+/* O que depende do total da fatura do mês (centavos): mensalidade e cashback por faixa, em um ano */
+function extrasAno(card, porFatura) {
+  const faixa = faixasCb(card.cbTiers).filter(f => porFatura >= f.de).pop();
+  const cb = faixa ? Math.round(porFatura * faixa.pct / 100) * 12 : 0;
+  const isento = !card.fee || card.feeOff || (card.feeFree > 0 && porFatura >= card.feeFree);
+  return { cb, fee: isento ? 0 : card.fee * 12 };
+}
 /* Um ano de compras à vista no cartão, um pouco por dia: quanto rende usar um, dois ou todos */
 function estrategia(db, porMes, data, o = REND, prioridade = 'ganho') {
   const cards = db.cards.filter(c => !c.off);
@@ -221,8 +238,11 @@ function estrategia(db, porMes, data, o = REND, prioridade = 'ganho') {
   const porDia = porMes * 12 / dias.length;
   const avalia = ids => {
     let ganho = 0, prazo = 0;
-    dias.forEach((d, k) => { const i = melhor(ids, k); ganho += m[i][k].g * porDia; prazo += m[i][k].p; });
-    return { cards: ids.map(i => cards[i]), ganho: Math.round(ganho), prazo: Math.round(prazo / dias.length) };
+    const uso = {};
+    dias.forEach((d, k) => { const i = melhor(ids, k); ganho += m[i][k].g * porDia; prazo += m[i][k].p; uso[i] = (uso[i] || 0) + 1; });
+    let fee = 0;
+    ids.forEach(i => { const x = extrasAno(cards[i], porMes * (uso[i] || 0) / dias.length); ganho += x.cb - x.fee; fee += x.fee; });
+    return { cards: ids.map(i => cards[i]), ganho: Math.round(ganho), prazo: Math.round(prazo / dias.length), fee };
   };
   const ordena = l => l.sort((a, b) => prioridade === 'prazo' ? b.prazo - a.prazo || b.ganho - a.ganho : b.ganho - a.ganho || b.prazo - a.prazo);
   const idx = cards.map((_, i) => i);
