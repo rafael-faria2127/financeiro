@@ -255,6 +255,12 @@ const sure = msg => confirm(msg);
 const day = n => Number.isInteger(n) && n >= 1 && n <= 31;
 
 /* ---------- Lançar despesa ---------- */
+function avisoMensalidade(card, data, n, primeira) {
+  const l = parcelasComMensalidade(card, data, n, primeira);
+  if (!l.length) return '';
+  const desde = feeDesde(card), mes = `${MES[+desde.slice(5, 7) - 1].toLowerCase()}/${desde.slice(0, 4)}`;
+  return `Atenção: ${n === 1 ? 'essa compra cai' : l.length === 1 ? `a parcela ${l[0].i}/${n} cai` : `${l.length} de ${n} parcelas (da ${l[0].i}ª em diante) caem`} a partir de ${mes}, quando o ${card.name} começa a cobrar mensalidade.`;
+}
 function parcHtml() {
   const card = by(db.cards, exp.cardId), total = cents(exp.value), n = Math.max(1, Math.min(48, Math.floor(+exp.n || 1)));
   if (!card) return '';
@@ -263,6 +269,8 @@ function parcHtml() {
     const livre = card.limit - limitUsed(db, card.id, today()), resta = livre - total;
     lim = `<div class="best"><span>Disponível no <b>${esc(card.name)}</b>: ${brl(livre)}${total > 0 ? resta < 0 ? `. Essa compra passa ${brl(-resta)} do limite.` : `. Depois da compra: <b>${brl(resta)}</b>.` : ''}</span></div>`;
   }
+  const aviso = avisoMensalidade(card, exp.date, n);
+  if (aviso) lim += `<div class="best" role="alert"><span>⚠️ <b>${esc(aviso)}</b></span></div>`;
   if (!(total > 0)) return lim;
   const first = invoiceDue(card, exp.date), o = taxas(), todos = compararCartoes(db, total, n, exp.date, o), meu = simular(card, total, n, exp.date, o), melhor = todos[0];
   if (melhor && melhor.c.id !== card.id && melhor.total > meu.total) lim += `<div class="best"><span>Contando cashback e rendimento, o <b>${esc(melhor.c.name)}</b> deixa ${brl(melhor.total - meu.total)} a mais.</span></div>`;
@@ -306,6 +314,8 @@ function vLancar() {
     if (!need(value > 0, 'Digite o valor.') || !need(exp.date, 'Escolha o dia.')) return;
     if (exp.method === 'Crédito' && (!need(exp.cardId, 'Cadastre um cartão primeiro.') || !need(n >= 1 && n <= 48, 'Parcelas de 1 a 48.'))) return;
     if (exp.cat === 'Por Fora' && !need(exp.personId, 'Escolha quem vai te pagar.')) return;
+    const aviso = exp.method === 'Crédito' ? avisoMensalidade(by(db.cards, exp.cardId), exp.date, n) : '';
+    if (aviso && !sure(aviso + ' Lançar mesmo assim?')) return;
     db.expenses.push({ id: uid(), ts: Date.now(), value, date: exp.date, desc: exp.desc.trim(), cat: exp.cat, method: exp.method,
       cardId: exp.method === 'Crédito' ? exp.cardId : '', accountId: exp.method === 'Crédito' ? '' : exp.accountId,
       n: exp.method === 'Crédito' ? n : 1, personId: exp.cat === 'Por Fora' ? exp.personId : '' });
@@ -333,8 +343,15 @@ function editExpense(e) {
     if (locked && (o.value !== e.value || o.date !== e.date || (e.method === 'Crédito' && (o.n !== e.n || o.cardId !== e.cardId)))) {
       alert('Já existe parcela paga. Só dá para mudar descrição, categoria e pessoa.'); return false;
     }
-    if (o.date !== e.date || (o.cardId && o.cardId !== e.cardId)) delete e.invMonth;
     if (e.method === 'Crédito') o.n = Math.max(1, Math.min(48, Math.floor(o.n || 1)));
+    if (e.method === 'Crédito' && (o.n !== e.n || o.date !== e.date || o.cardId !== e.cardId)) {
+      const card = by(db.cards, o.cardId), mudou = o.date !== e.date || o.cardId !== e.cardId, pulo = (db.moved || {})[e.id];
+      let primeira = card && (!mudou && e.invMonth ? dayIn(e.invMonth, card.due) : invoiceDue(card, o.date));
+      if (card && pulo) primeira = dayIn(addM(primeira.slice(0, 7), pulo), card.due);
+      const aviso = avisoMensalidade(card, o.date, o.n, primeira);
+      if (aviso && !sure(aviso + ' Salvar mesmo assim?')) return false;
+    }
+    if (o.date !== e.date || (o.cardId && o.cardId !== e.cardId)) delete e.invMonth;
     Object.assign(e, o);
     db.paid.forEach(p => p.items.forEach(i => { if (i.key.startsWith(e.id + ':')) Object.assign(i, { desc: e.desc || e.cat, cat: e.cat, personId: e.personId }); }));
   }, () => {
@@ -397,6 +414,7 @@ function editCard(c) {
     { k: 'fee', label: 'Mensalidade em R$ (vazio = não tem)', type: 'money', value: n.fee || 0 },
     { k: 'feeFree', label: 'Isenta a partir de fatura do mês de R$', type: 'money', value: n.feeFree || 0 },
     { k: 'feeOff', label: 'Já sou isento (salário, investimento ou promoção)', type: 'checkbox', value: !!n.feeOff },
+    { k: 'feeFrom', label: 'Mensalidade começa a ser cobrada em (avisa nas parcelas)', type: 'month', value: feeDesde(n) },
     { k: 'cbTiers', label: 'Cashback extra por fatura, além do % acima (1500:0,5 = a partir de R$ 1.500 volta 0,5%; separe faixas com ;)', value: n.cbTiers || '' },
     { k: 'openDue', label: 'Só para cartão novo: fatura aberta vence em', type: 'date', value: n.openDue },
     { k: 'openClose', label: 'e fecha em (melhor data)', type: 'date', value: n.openClose }
@@ -572,7 +590,7 @@ function estHtml() {
   let h = box(`<div class="small">Ganho em 12 meses a partir de ${mesAno(e.ini)}, gastando ${brl(porMes)} por mês, à vista no cartão.</div>`
     + lin('Só um cartão', um) + (e.dois ? lin('Melhor dupla', e.dois) : '') + (e.todos.cards.length > 2 ? lin('Todos, escolhendo pelo dia', e.todos) : ''));
   if (e.um.length > 1) h += box('<b>Cada cartão sozinho</b>' + e.um.map(a => row(nomes(a) + `<br><span class="small">${a.prazo} dias em média</span>`, brl(a.ganho))).join(''));
-  if (db.cards.some(c => !c.off && (c.fee || c.cbTiers))) h += box(`<div class="small">Estes valores já descontam a mensalidade e somam o cashback por valor da fatura, considerando quanto cada cartão recebe na simulação. Não conta parcelas nem contas fixas, não junta gastos num cartão só para zerar a mensalidade, e a conta de uma compra única acima não usa esses dois campos.${e.um.filter(a => a.fee).map(a => ` Só ${esc(a.cards[0].name)}: mensalidade de ${brl(a.fee)} por ano.`).join('')}</div>`);
+  if (db.cards.some(c => !c.off && (c.fee || c.cbTiers))) h += box(`<div class="small">Estes valores já descontam a mensalidade e somam o cashback por valor da fatura, considerando quanto cada cartão recebe na simulação. Não conta parcelas nem contas fixas, não junta gastos num cartão só para zerar a mensalidade, e a conta de uma compra única acima não usa esses dois campos.${e.um.filter(a => a.fee).map(a => ` Só ${esc(a.cards[0].name)}: mensalidade de ${brl(a.fee)} nesses 12 meses.`).join('')}</div>`);
   if (cmp.pri === 'prazo') {
     const g = estrategia(db, porMes, cmp.date || today(), taxas(), 'ganho').todos, perde = g.ganho - e.todos.ganho;
     if (perde > 0) h += box(`<b>Preço do prazo</b><div class="small">Buscando mais prazo, você deixa de ganhar ${brl(perde)} por ano. Pelo maior ganho seriam ${brl(g.ganho)} com ${g.prazo} dias em média para pagar.</div>`);

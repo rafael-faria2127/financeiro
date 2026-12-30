@@ -220,12 +220,21 @@ function faixasCb(txt) {
     return de >= 0 && pct > 0 && pct <= 20 ? { de: Math.round(de * 100), pct } : null;
   }).filter(Boolean).sort((a, b) => a.de - b.de);
 }
+/* Mês em que a mensalidade começa a ser cobrada ('' = já cobra, sem aviso). O PicPay é isento até dezembro de 2027. */
+const feeDesde = card => card.feeFrom ?? (card.id === 'picpay' ? '2028-01' : '');
+/* Faturas desta compra que caem quando a mensalidade já está sendo cobrada */
+function parcelasComMensalidade(card, data, n, primeira) { // primeira = vencimento já definido da 1ª parcela
+  const desde = card && data ? feeDesde(card) : '';
+  if (!desde) return [];
+  const first = primeira || invoiceDue(card, data);
+  return Array.from({ length: n }, (_, i) => ({ i: i + 1, due: i ? dayIn(addM(first.slice(0, 7), i), card.due) : first })).filter(p => p.due.slice(0, 7) >= desde);
+}
 /* O que depende do total da fatura do mês (centavos): mensalidade e cashback por faixa, em um ano */
-function extrasAno(card, porFatura) {
+function extrasAno(card, porFatura, meses = 12) { // meses = quantos do ano já cobram mensalidade
   const faixa = faixasCb(card.cbTiers).filter(f => porFatura >= f.de).pop();
   const cb = faixa ? Math.round(porFatura * faixa.pct / 100) * 12 : 0;
   const isento = !card.fee || card.feeOff || (card.feeFree > 0 && porFatura >= card.feeFree);
-  return { cb, fee: isento ? 0 : card.fee * 12 };
+  return { cb, fee: isento ? 0 : card.fee * meses };
 }
 /* Um ano de compras à vista no cartão, um pouco por dia: quanto rende usar um, dois ou todos */
 function estrategia(db, porMes, data, o = REND, prioridade = 'ganho') {
@@ -241,7 +250,7 @@ function estrategia(db, porMes, data, o = REND, prioridade = 'ganho') {
     const uso = {};
     dias.forEach((d, k) => { const i = melhor(ids, k); ganho += m[i][k].g * porDia; prazo += m[i][k].p; uso[i] = (uso[i] || 0) + 1; });
     let fee = 0;
-    ids.forEach(i => { const x = extrasAno(cards[i], porMes * (uso[i] || 0) / dias.length); ganho += x.cb - x.fee; fee += x.fee; });
+    ids.forEach(i => { const x = extrasAno(cards[i], porMes * (uso[i] || 0) / dias.length, Array.from({ length: 12 }, (_, k) => addM(ini.slice(0, 7), k)).filter(ym => ym >= feeDesde(cards[i])).length); ganho += x.cb - x.fee; fee += x.fee; });
     return { cards: ids.map(i => cards[i]), ganho: Math.round(ganho), prazo: Math.round(prazo / dias.length), fee };
   };
   const ordena = l => l.sort((a, b) => prioridade === 'prazo' ? b.prazo - a.prazo || b.ganho - a.ganho : b.ganho - a.ganho || b.prazo - a.prazo);
