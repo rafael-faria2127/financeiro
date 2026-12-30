@@ -259,7 +259,7 @@ const day = n => Number.isInteger(n) && n >= 1 && n <= 31;
 function bestDate(c) {
   if (c.openDue && c.openClose && today() <= c.openClose) return c.openClose;
   let m = today().slice(0, 7);
-  while (melhorDia(c, m) < today()) m = addM(m, 1);
+  while (melhorDia(c, m) < today() || ((c.datas || {})[m] || {}).fechou) m = addM(m, 1); // fatura já fechada não conta
   return melhorDia(c, m);
 }
 function avisoMensalidade(card, data, n, primeira) {
@@ -454,12 +454,30 @@ function editCard(c) {
 function editLimit(c) {
   form('Limite do ' + c.name, [{ k: 'limit', label: 'Limite total do cartão (0 remove)', type: 'money', value: c.limit }], o => { c.limit = Math.max(0, o.limit); });
 }
+/* só esta fatura: outro dia de vencimento (ex.: a última no dia antigo depois de trocar o vencimento) */
+function mudarVencimento(c, i) {
+  const m = i.due.slice(0, 7), atual = (c.datas || {})[m] || {};
+  form('Vencimento da fatura de ' + mesNome(m), [
+    { k: 'due', label: 'Esta fatura vence em', type: 'date', value: i.due },
+    { k: 'fechou', label: 'Se ela já fechou: último dia de compra que entrou nela (vazio = segue o cartão)', type: 'date', value: atual.fechou || '' }
+  ], o => {
+    if (!need(o.due && o.due.slice(0, 7) === m, 'O vencimento precisa ser dentro de ' + mesNome(m) + '.')) return false;
+    if (!need(!o.fechou || o.fechou < o.due, 'O dia do fechamento tem que ser antes do vencimento.')) return false;
+    if (!need(!o.fechou || diffDays(o.fechou, o.due) <= 45, 'Confira o dia do fechamento: está longe demais do vencimento.')) return false;
+    const normal = (c.openDue || '').startsWith(m) ? c.openDue : dayIn(m, c.due), datas = { ...c.datas };
+    // só grava o vencimento quando é diferente do normal, para acompanhar mudanças no cartão
+    if (o.due === normal && !o.fechou) delete datas[m]; else datas[m] = { due: o.due === normal ? '' : o.due, fechou: o.fechou };
+    c.datas = datas;
+    db.paid.forEach(p => { if (p.cardId === c.id && p.due.slice(0, 7) === m) p.due = o.due; }); // parte já paga fica na mesma fatura
+    applyDue(db);
+  });
+}
 function invoiceBox(i) {
   const c = by(db.cards, i.cardId);
   const veio = c && i.open > 0 && (c.first === i.due.slice(0, 7) || i.items.some(x => !x.paid && (db.moved || {})[moveKey(x)]));
   return box(`<div class="row"><span><b>${br(i.due)} · ${esc(c ? c.name : '—')}</b><br><span class="small">${i.open > 0 ? 'Em aberto ' + brl(i.open) : i.open < 0 ? 'Crédito a seu favor ' + brl(-i.open) : 'Paga'}</span></span><b>${brl(i.total)}</b></div><div class="acts">${btn('Ver itens', () => showInvoice(i))}${i.open > 0 ? btn('Marcar paga', () => form('Pagar fatura', [
     { k: 'date', label: 'Pago em', type: 'date', value: today() }, { k: 'accountId', label: 'Saiu da conta', type: 'select', value: c && c.accountId, options: opts(db.accounts) }
-  ], o => { if (!need(o.date, 'Escolha a data.')) return false; payInvoice(db, i, o.date, o.accountId, Date.now()); })) + btn('Lançar estorno', () => estornar(i)) + btn('Jogar para frente', () => jogar(i)) : btn('Lançar estorno', () => estornar(i)) + (i.items.some(x => x.paid) ? btn('Desfazer pagamento', () => {
+  ], o => { if (!need(o.date, 'Escolha a data.')) return false; payInvoice(db, i, o.date, o.accountId, Date.now()); })) + btn('Lançar estorno', () => estornar(i)) + btn('Jogar para frente', () => jogar(i)) + (c ? btn('Mudar vencimento', () => mudarVencimento(c, i)) : '') : btn('Lançar estorno', () => estornar(i)) + (i.items.some(x => x.paid) ? btn('Desfazer pagamento', () => {
     if (!sure('Reabrir esta fatura?')) return;
     db.paid = db.paid.filter(p => !(p.cardId === i.cardId && p.due === i.due));
     if (c && c.auto !== false && i.due <= today()) { c.auto = false; alert('Desliguei o desconto automático deste cartão. Religue em Editar quando quiser.'); }
@@ -1256,7 +1274,8 @@ function valid(o) {
   const safeId = x => x && typeof x.id === 'string' && /^[\w-]+$/.test(x.id);
   return o && (o.v === 1 || (o.v === 2 && o.merge === true)) && Object.keys(b).every(k => !(k in o) || (Array.isArray(b[k]) === Array.isArray(o[k]) && typeof b[k] === typeof o[k]))
     && ['accounts', 'cards', 'expenses', 'incomes', 'fixed', 'people', 'goals', 'debts', 'transfers'].every(k => (o[k] || []).every(safeId))
-    && (o.expenses || []).every(e => Number.isFinite(e.value) && Number.isInteger(e.n || 1)) && (o.cards || []).every(c => Number.isInteger(c.due) && Number.isInteger(c.best));
+    && (o.expenses || []).every(e => Number.isFinite(e.value) && Number.isInteger(e.n || 1)) && (o.cards || []).every(c => Number.isInteger(c.due) && Number.isInteger(c.best)
+      && Object.entries(c.datas || {}).every(([m, x]) => /^\d{4}-\d{2}$/.test(m) && x && [x.due, x.fechou].every(d => !d || /^\d{4}-\d{2}-\d{2}$/.test(d))));
 }
 
 /* ---------- base ---------- */

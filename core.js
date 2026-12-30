@@ -19,8 +19,12 @@ function blank() {
 
 /* Vencimento da fatura em que uma compra feita na data d entra */
 function invoiceDue(card, d) {
-  const due = dueNormal(card, d);
-  return card.first && due.slice(0, 7) < card.first ? dayIn(card.first, card.due) : due; // cartão que só começa a cobrar em certo mês
+  let due = dueNormal(card, d), x;
+  const datas = card.datas || {}, fat = m => (card.openDue || '').startsWith(m) ? card.openDue : dayIn(m, card.due);
+  const antes = addM(due.slice(0, 7), -1); // fechou mais tarde que o normal: a compra ainda entra na anterior
+  if ((datas[antes] || {}).fechou && d <= datas[antes].fechou) due = fat(antes);
+  while ((x = datas[due.slice(0, 7)]) && ((x.fechou && d > x.fechou) || (x.due && d >= x.due))) due = fat(addM(due.slice(0, 7), 1));
+  return dataDe(card, card.first && due.slice(0, 7) < card.first ? dayIn(card.first, card.due) : due); // cartão que só começa a cobrar em certo mês
 }
 /* Melhor dia de compra ligado à fatura que vence no mês ym (usa os dias antes do vencimento) */
 const melhorDia = (card, ym) => new Date(Date.parse(dayIn(ym, card.due)) - card.antes * 864e5).toISOString().slice(0, 10);
@@ -28,13 +32,15 @@ const melhorDia = (card, ym) => new Date(Date.parse(dayIn(ym, card.due)) - card.
 const mesSalto = card => card.salto || (card.pula && card.openDue ? addM(card.openDue.slice(0, 7), -1) : '');
 /* Fatura da parcela i. O que começou até o mês pulado anda um mês para frente a partir dele, uma parcela por fatura.
    "pulo" é quantas vezes a compra foi jogada para frente; também não para no mês pulado. */
+/* card.datas['AAAA-MM'] = { due, fechou }: a fatura daquele mês tem outro vencimento e, se já fechou, não recebe compra nova */
+const dataDe = (card, d) => ((card.datas || {})[d.slice(0, 7)] || {}).due || d;
 function faturaDe(card, first, i, pulo = 0) {
   const salto = mesSalto(card), ini = first.slice(0, 7);
   let m = addM(ini, i), mudou = i > 0;
   if (salto && ini <= salto && m >= salto) { m = addM(m, 1); mudou = true; }
   if (pulo) { const de = m; m = addM(m, pulo); mudou = true; if (salto && de < salto && m >= salto) m = addM(m, 1); }
-  if (!mudou) return first;
-  return (card.openDue || '').startsWith(m) ? card.openDue : dayIn(m, card.due);
+  if (!mudou) return dataDe(card, first);
+  return dataDe(card, (card.openDue || '').startsWith(m) ? card.openDue : dayIn(m, card.due));
 }
 function dueNormal(card, d) {
   if (card.openClose && card.openDue && d < card.openClose && d >= (card.openFrom || '0000')) return card.openDue;
