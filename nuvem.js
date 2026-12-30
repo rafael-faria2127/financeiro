@@ -47,15 +47,23 @@ const canon = v => Array.isArray(v) ? (v.every(x => x && x.id) ? [...v].sort((x,
   : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canon(v[k])])) : v;
 const igual = (x, y) => JSON.stringify(canon(x)) === JSON.stringify(canon(y));
 
+/* adotar a senha de outra conta abriria o saldo: só com o dono confirmando (aparelho vazio não tem o que proteger) */
+const temDados = () => !igual(semPrefs(db), semPrefs(blank()));
+const pedeAtual = () => temDados() && !bio();
+async function donoConfirma() {
+  if (!temDados()) return true;
+  if (bio()) return confirmaDigital();
+  return $('#c9')?.value === secret;
+}
 /* a nuvem foi gravada com outra senha (ou com o "tempero" de outro aparelho) */
 async function adopt(remote) {
   const s = unb64(remote.salt);
-  const tentar = async pass => { const k = await makeKey(pass, s); const data = await abre(remote, k); const base = await baseRead(); key = k; salt = s; if (pass !== secret) localStorage.removeItem(BIO); secret = pass; if (base) await baseWrite(base); await save(); return data; };
+  const tentar = async pass => { const k = await makeKey(pass, s); const data = await abre(remote, k); if (locked || pass !== secret && !await donoConfirma() || locked) throw new Error('nao-confirmado'); const base = await baseRead(); key = k; salt = s; if (pass !== secret) localStorage.removeItem(BIO); secret = pass; if (base) await baseWrite(base); await save(); return data; };
   try { return await tentar(secret); } catch (e) { }
   if (asking || $('#dlg').open) return null;
   asking = true;
   const d = $('#dlg');
-  d.innerHTML = `<form><h2 style="margin-top:0">Senha do outro aparelho</h2><p class="small">Os dados na sua conta estão protegidos com outra senha. Digite a senha usada no outro aparelho. Ela passa a valer também neste.</p><input id="c0" type="password" aria-label="Senha do outro aparelho" autocomplete="off" required><button class="pri">Confirmar</button><div class="acts"><button type="button" id="no">Agora não</button></div><button type="button" class="link" id="wipe">Esqueci essa senha</button></form>`;
+  d.innerHTML = `<form><h2 style="margin-top:0">Senha do outro aparelho</h2><p class="small">Os dados na sua conta estão protegidos com outra senha. Digite a senha usada no outro aparelho. Ela passa a valer também neste.</p><input id="c0" type="password" aria-label="Senha do outro aparelho" autocomplete="off" required>${pedeAtual() ? '<label for="c9">Senha atual deste aparelho (protege o saldo)</label><input id="c9" type="password" autocomplete="off" required>' : ''}<button class="pri">Confirmar</button><div class="acts"><button type="button" id="no">Agora não</button></div><button type="button" class="link" id="wipe">Esqueci essa senha</button></form>`;
   d.querySelector('#no').onclick = () => { d.close(); nuvemMsg = 'Falta a senha do outro aparelho'; redraw(); };
   d.querySelector('#wipe').onclick = async () => {
     if (!db.cards.length && !db.expenses.length) return alert('Este aparelho está vazio. Importe um backup antes, para não perder os dados da nuvem.');
@@ -65,7 +73,7 @@ async function adopt(remote) {
   };
   d.querySelector('form').onsubmit = async e => {
     e.preventDefault();
-    try { await tentar(d.querySelector('#c0').value); } catch (x) { return alert('Senha incorreta.'); }
+    try { await tentar(d.querySelector('#c0').value); } catch (x) { return alert(x.message === 'nao-confirmado' ? 'Não confirmado. Os dados deste aparelho não mudaram.' : 'Senha incorreta.'); }
     asking = false; d.close(); schedule(0);
   };
   d.addEventListener('close', () => { asking = false; }, { once: true });

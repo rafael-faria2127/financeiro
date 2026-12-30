@@ -1166,6 +1166,7 @@ function exportFile() {
   db.prefs.backup = today(); commit();
 }
 function exportAberto() {
+  if (!aberto) { toast('O arquivo leva o saldo. Confirme e toque em Exportar de novo.'); return abrirSaldo(); }
   if (!sure('Este arquivo pode ser lido por qualquer pessoa. Guarde em local seguro. Continuar?')) return;
   download(`financeiro-backup-${today()}-sem-senha.json`, JSON.stringify(db), 'application/json');
   db.prefs.backup = today(); commit();
