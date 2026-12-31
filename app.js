@@ -565,13 +565,21 @@ async function buscarMercado(forcar) {
   if (buscando || (!forcar && Date.now() - buscou < 36e5)) return;
   buscando = true;
   let ok = 0;
-  const pega = async url => { const r = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(r.status); return r.json(); };
+  const pega = async (url, vez = 0) => {
+    try { const r = await fetch(url(vez), { cache: 'no-store', signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(r.status); return await r.json(); }
+    catch (e) { if (vez >= 3) throw e; await new Promise(f => setTimeout(f, 400 * (vez + 1))); return pega(url, vez + 1); }
+  };
+  // o Banco Central às vezes responde sem conteúdo a um pedido repetido: cada tentativa pede uma quantidade diferente
+  const sorte = Math.floor(Math.random() * 7), antes = n => br(new Date(Date.parse(today()) - n * 864e5).toISOString().slice(0, 10));
+  // a meta da Selic já vem com dias futuros, então ela é pedida por período, até hoje
+  const bcb = id => pega(vez => { const n = (sorte + vez * 2) % 7; return `https://api.bcb.gov.br/dados/serie/bcdata.sgs.${id}/dados${id === 432 ? `?formato=json&dataInicial=${antes(7 + n)}&dataFinal=${antes(0)}` : `/ultimos/${1 + n}?formato=json`}`; });
   await Promise.all([...Object.entries(SERIES).map(async ([k, id]) => {
     try {
-      const [x] = await pega(`https://api.bcb.gov.br/dados/serie/bcdata.sgs.${id}/dados/ultimos/1?formato=json`), v = Number(x.valor);
-      if (v === v) { mercado[k] = { v, data: x.data.split('/').reverse().join('-') }; ok++; }
+      // a ordem das datas muda de uma série para outra: vale sempre a mais recente
+      const x = (await bcb(id)).map(r => ({ v: Number(r.valor), data: String(r.data).split('/').reverse().join('-') })).filter(r => Number.isFinite(r.v) && /^\d{4}-\d{2}-\d{2}$/.test(r.data)).sort((a, b) => a.data.localeCompare(b.data)).pop();
+      if (x) { mercado[k] = x; ok++; }
     } catch (e) { /* sem internet: fica o último valor guardado */ }
-  }), (async () => { try { const t = await pega('titulos.json'); if (t.titulos) mercado.tesouro = t; } catch (e) { } })()]);
+  }), (async () => { try { const t = await pega(() => 'titulos.json'); if (t.titulos) mercado.tesouro = t; } catch (e) { } })()]);
   buscando = false;
   if (!ok) return;
   buscou = Date.now(); mercado.em = today();
